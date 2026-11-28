@@ -499,6 +499,8 @@ fa rete; la rimozione e' un passo interattivo separato.
   mai con comandi ritardati, fermati se il valore non e' quello atteso.
 - «Rosso preesistente» solo con l'elenco dei nomi confrontato con una base
   pulita e coi file materializzati; «listener attivo» solo dopo averlo verificato.
+- Una subscription su PR comprende sempre `failed`; «in attesa di review» solo dopo
+  aver letto una volta i check: con la CI rossa la review non parte.
 - Limiti e bypass scritti nel report di un agente vanno riportati nel body della
   PR e all'utente.
 
