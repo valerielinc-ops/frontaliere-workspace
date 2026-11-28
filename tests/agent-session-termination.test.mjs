@@ -9,10 +9,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const guard = fileURLToPath(new URL('../bin/agent-resource-guard.mjs', import.meta.url));
+const lease = fileURLToPath(new URL('../bin/agent-session-lease.py', import.meta.url));
 const probe = spawnSync('python3', ['-c', `
-import os, signal
-assert hasattr(os, "waitid") and hasattr(os, "WNOWAIT") and hasattr(signal, "setitimer")
-`]);
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("lease", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+assert module.supports_termination_grace()
+`, lease]);
 const pythonAvailable = !probe.error && probe.status !== null;
 const supportsGrace = probe.status === 0;
 
