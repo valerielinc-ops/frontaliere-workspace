@@ -131,6 +131,7 @@ function siteHook(rel) {
 export const MANIFEST = {
   'pre-bash': [
     { name: 'github-api-policy', resolve: findUp('bin/github-api-policy.mjs') },
+    { name: 'git-safety-policy', resolve: findUp('bin/git-safety-policy.mjs') },
     { name: 'pii-blocklist-policy', resolve: workspaceOrParent('bin/pii-blocklist-policy.mjs') },
     { name: 'agent-resource-guard', resolve: workspaceOrParent('bin/agent-resource-guard.mjs'), args: ['--pre'], timeoutMs: 360_000 },
     { name: 'run-mutation-gate', resolve: siteHook('scripts/ci/run-mutation-gate.mjs') },

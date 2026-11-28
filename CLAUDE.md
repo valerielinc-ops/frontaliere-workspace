@@ -487,6 +487,21 @@ install unclog`): elenca agenti, skill, comandi e server MCP col loro costo in
 token e segnala gli MCP non invocati da 30 giorni. E' di sola lettura e non
 fa rete; la rimozione e' un passo interattivo separato.
 
+## Invarianti delle deleghe
+
+- `bin/git-safety-policy.mjs` blocca i bypass degli hook (`core.hooksPath`,
+  `--no-verify`, `commit -n`, `HUSKY=0`) e `git stash` non etichettato: la pila
+  e' condivisa tra worktree. Niente aggiramenti: correggi la causa dell'hook.
+- Una scrittura negata a un subagente non la esegue chi lo coordina al suo posto.
+- Ogni agente scrive e cancella solo nella propria sottocartella, mai con glob
+  in cartelle condivise.
+- `~/.claude/settings.json` solo su richiesta: leggilo subito prima di scrivere,
+  mai con comandi ritardati, fermati se il valore non e' quello atteso.
+- «Rosso preesistente» solo con l'elenco dei nomi confrontato con una base
+  pulita e coi file materializzati; «listener attivo» solo dopo averlo verificato.
+- Limiti e bypass scritti nel report di un agente vanno riportati nel body della
+  PR e all'utente.
+
 ## Estendere il workspace
 
 Per aggiungere un repo usa la skill `add-repo-workspace` disponibile in

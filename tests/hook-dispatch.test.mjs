@@ -184,6 +184,9 @@ describe('hook-dispatch con gli hook reali del workspace', () => {
   const LIVE = [
     ['echo hi', []],
     ['curl -s https://api.github.com/repos/x/y', ['github-api-policy']],
+    ['git -c core.hooksPath=/dev/null commit -m x', ['git-safety-policy'], 'bin/git-safety-policy.mjs'],
+    ['git stash pop', ['git-safety-policy'], 'bin/git-safety-policy.mjs'],
+    ['git commit -m "parla di --no-verify e git stash"', [], 'bin/git-safety-policy.mjs'],
     [`grep -f ${pii} README.md`, ['pii-blocklist-policy']],
     ['gh run cancel 12345 --repo valerielinc-ops/frontaliere-si-o-no', ['run-mutation-gate']],
     // Il guard blocca con process.exitCode = 2, non con process.exit.
@@ -191,8 +194,10 @@ describe('hook-dispatch con gli hook reali del workspace', () => {
     ['gh pr create --repo valerielinc-ops/frontaliere-workspace --base main --head x --title t --body "solo testo"', ['pr-body-check-gate']],
   ];
 
-  for (const [command, expectedBlockers] of LIVE) {
-    test(`hook reali, stessa decisione: ${command.slice(0, 40)}`, { skip: !available && 'worktree hooks-main assente' }, async () => {
+  for (const [command, expectedBlockers, needs] of LIVE) {
+    // Lo script nuovo manca nel checkout condiviso finche' la PR non e' mergiata.
+    const missing = needs && !existsSync(join(workspace, needs)) && `${needs} assente nel workspace`;
+    test(`hook reali, stessa decisione: ${command.slice(0, 40)}`, { skip: (!available && 'worktree hooks-main assente') || missing }, async () => {
       const hooks = resolveHooks(MANIFEST['pre-bash'], context);
       assert.ok(hooks.length >= 6, `risolti ${hooks.map((h) => h.name).join(',')}`);
       const inWorkers = await runHooks(hooks, payload(command), env);
