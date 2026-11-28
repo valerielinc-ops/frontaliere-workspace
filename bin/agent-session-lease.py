@@ -5,6 +5,7 @@ import errno
 import fcntl
 import json
 import os
+import select
 import signal
 import stat
 import subprocess
@@ -51,10 +52,42 @@ def acquire(locks, runtime, name):
     return fd
 
 
+def has_kqueue_exit():
+    return all(
+        hasattr(select, name) for name in ("kqueue", "kevent", "KQ_FILTER_PROC", "KQ_NOTE_EXIT")
+    )
+
+
+def wait_exit_without_reaping(pid):
+    """Block until pid exits, leaving it unreaped so the PID stays reserved."""
+    if all(hasattr(os, name) for name in ("waitid", "P_PID", "WEXITED", "WNOWAIT")):
+        os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+        return
+    # CPython before 3.13 has no os.waitid on macOS, but kqueue reports the
+    # exit of a child without reaping it.
+    queue = select.kqueue()
+    try:
+        event = select.kevent(
+            pid,
+            filter=select.KQ_FILTER_PROC,
+            flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+            fflags=select.KQ_NOTE_EXIT,
+        )
+        try:
+            queue.control([event], 1, None)
+        except ProcessLookupError:
+            # The child already exited and is still an unreaped zombie.
+            pass
+    finally:
+        queue.close()
+
+
 def supports_termination_grace():
+    can_wait = all(hasattr(os, name) for name in ("waitid", "P_PID", "WEXITED", "WNOWAIT"))
     return (
         os.name == "posix"
-        and all(hasattr(os, name) for name in ("killpg", "waitid", "P_PID", "WEXITED", "WNOWAIT"))
+        and hasattr(os, "killpg")
+        and (can_wait or has_kqueue_exit())
         and all(hasattr(signal, name) for name in ("setitimer", "ITIMER_REAL", "SIGALRM", "SIGKILL"))
     )
 
@@ -141,7 +174,7 @@ def run(runtime, category, command, grace_ms=None):
             forward(signum)
         if grace_ms is not None:
             # Keep the leader's PID reserved until the last possible group signal.
-            os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+            wait_exit_without_reaping(child.pid)
             forwarding = False
             signal.setitimer(signal.ITIMER_REAL, 0)
             if stop_request:
