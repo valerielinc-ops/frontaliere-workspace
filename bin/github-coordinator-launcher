@@ -41,6 +41,14 @@ case "${FRONTALIERE_GH_RC_REFRESH:-}" in
 esac
 unset FRONTALIERE_GH_RC_REFRESH
 
+# This owner uses the server namespace. Never route its PAT through the
+# client template, shell output or the credential cache.
+if [ "$coordinator_identity" = "consolatoliechtenstein-art" ]; then
+  exec "$coordinator_node" "$script_dir/github-coordinator-server-auth.mjs" \
+    "${FRONTALIERE_GH_COORDINATOR_ENTRY:-$script_dir/github-coordinator.mjs}" \
+    ${coordinator_args[@]+"${coordinator_args[@]}"}
+fi
+
 # Remote Config names the owners' credentials GITHUB_PAT / GITHUB_PAT_NANAKO.
 # Keep the coordinator's process contract explicit without printing them.
 export_token_aliases() {
