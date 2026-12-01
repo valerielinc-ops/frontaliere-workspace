@@ -3,6 +3,7 @@
   "routes": {
     "valerielinc-ops/frontaliere-si-o-no": "default",
     "consolatoliechtenstein-art/frontaliere-articles": "default",
+    "consolatoliechtenstein-art/frontaliere-actions-parity": "default",
     "consolatoliechtenstein-art/frontaliere-reddit-devvit": "default",
     "nanakokyobashi-rgb/frontaliere-articles": "nanako",
     "nanakokyobashi-rgb/frontaliere-reddit-devvit": "nanako",
