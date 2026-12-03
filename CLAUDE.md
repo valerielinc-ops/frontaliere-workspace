@@ -104,6 +104,15 @@ e prova reale del caso originario compatibile con lo stato corrente, senza
 reinviare candidature già inviate o dall'esito incerto. Un blocco esterno o una
 risposta ancora necessaria restano espliciti, senza promettere autonomia totale.
 
+Eccezione per via e civico nei moduli di candidatura. Usa il valore del CV
+quando disponibile. Quando il portale richiede uno di questi campi e il valore
+manca, scegli la via dall'elenco dei nomi comuni approvato dal proprietario e
+il civico casualmente da 1 a 100 inclusi. Genera solo i componenti mancanti e
+riusa gli stessi valori per i tentativi della stessa candidatura. Registra la
+provenienza sintetica nel flusso di compilazione. Profilo, CV e documenti
+conservano i dati originali. Per città, CAP e gli altri dati personali vale la
+regola generale.
+
 ## Esperimenti e feature flag
 
 - Gli esperimenti futuri degli agenti devono passare sempre da Firebase,
