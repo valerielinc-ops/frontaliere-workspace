@@ -56,7 +56,7 @@ test('primo giro: mirror completi (anche refs/pull), impostazioni senza segreti,
     assert.ok(refs.includes('refs/pull/1/head'), 'il mirror e\' completo, pull inclusi');
   }
   const settingsDir = join(world.mirrorRoot, 'settings', today());
-  assert.equal(readdirSync(settingsDir).filter((name) => name.endsWith('.json') && !name.startsWith('_')).length, 12);
+  assert.equal(readdirSync(settingsDir).filter((name) => name.endsWith('.json') && !name.startsWith('_')).length, 11);
   const corpus = JSON.parse(readFileSync(join(settingsDir, 'frontaliere-articles.json'), 'utf8'));
   assert.equal(corpus.repository.default_branch, 'codex-branch');
   assert.equal(corpus.pages.build_type, 'workflow');
