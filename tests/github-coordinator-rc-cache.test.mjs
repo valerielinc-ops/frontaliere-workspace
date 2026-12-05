@@ -53,23 +53,22 @@ const options = (keychain, environment = {}, extra = {}) => ({
   ...extra,
 });
 
-test('salva solo i valori indicati, separando le identità e conservando la data', () => {
+test('salva solo i valori indicati e conserva la data', () => {
   const keychain = fakeKeychain();
   const environment = {
     GITHUB_PAT: 'rc-default-token',
-    GITHUB_PAT_NANAKO: 'rc-nanako-token',
     FRONTALIERE_GH_WEBHOOK_SECRET: 'rc-webhook-secret',
   };
   assert.equal(persistCredentials('default', {
     ...options(keychain, environment, { nowMs: 1_000 }),
     only: ['FRONTALIERE_GH_TOKEN'],
   }), 1, 'il secret non richiesto non viene salvato');
-  assert.equal(persistCredentials('nanako', {
+  assert.equal(persistCredentials('default', {
     ...options(keychain, environment, { nowMs: 2_000 }),
-    only: ['FRONTALIERE_GH_TOKEN_NANAKO', 'FRONTALIERE_GH_WEBHOOK_SECRET'],
-  }), 2);
+    only: ['FRONTALIERE_GH_WEBHOOK_SECRET'],
+  }), 1);
   assert.deepEqual(JSON.parse(keychain.items.get('test-service/token-default')), { value: 'rc-default-token', storedAt: 1_000 });
-  assert.deepEqual(JSON.parse(keychain.items.get('test-service/token-nanako')), { value: 'rc-nanako-token', storedAt: 2_000 });
+  assert.equal(keychain.items.has('test-service/token-nanako'), false, 'nessuna voce per l\'identità dismessa');
   assert.equal(JSON.parse(keychain.items.get('test-service/webhook-secret')).value, 'rc-webhook-secret');
 
   const defaults = readCachedCredentials('default', options(keychain, {}, { nowMs: 5_000 }));
@@ -78,9 +77,6 @@ test('salva solo i valori indicati, separando le identità e conservando la data
     complete: true,
     fresh: true,
   });
-  const nanako = readCachedCredentials('nanako', options(keychain, {}, { nowMs: 5_000 }));
-  assert.equal(nanako.values.FRONTALIERE_GH_TOKEN_NANAKO, 'rc-nanako-token');
-  assert.equal(nanako.values.FRONTALIERE_GH_TOKEN, undefined);
 });
 
 test('rilegge solo ciò che manca e distingue voce assente e voce scaduta', () => {
@@ -153,7 +149,6 @@ if [ "\${FAKE_RC_FAIL:-}" = "1" ]; then
   return 1
 fi
 export GITHUB_PAT='rc-default-token'
-export GITHUB_PAT_NANAKO='rc-nanako-token'
 export FRONTALIERE_GH_WEBHOOK_SECRET='rc-webhook-secret'
 export UNRELATED_RC_SECRET='rc-unrelated'
 `);
@@ -162,7 +157,6 @@ export UNRELATED_RC_SECRET='rc-unrelated'
 process.stdout.write(JSON.stringify({
   args: process.argv.slice(2),
   token: pick('FRONTALIERE_GH_TOKEN'),
-  nanakoToken: pick('FRONTALIERE_GH_TOKEN_NANAKO'),
   webhookSecret: pick('FRONTALIERE_GH_WEBHOOK_SECRET'),
   unrelated: pick('UNRELATED_RC_SECRET'),
 }));
@@ -255,7 +249,7 @@ test('il launcher parte dalla cache senza Remote Config e la rinnova dopo un gio
   }
 });
 
-test('refresh esplicito, override e identità nanako', { skip: process.platform !== 'darwin' }, () => {
+test('refresh esplicito e override', { skip: process.platform !== 'darwin' }, () => {
   const fixture = launcherFixture();
   try {
     fixture.run();
@@ -271,15 +265,8 @@ test('refresh esplicito, override e identità nanako', { skip: process.platform 
     assert.equal(fixture.rcLoads(), 3);
     assert.equal(readFileSync(join(fixture.store, 'calls.log'), 'utf8'), callsBefore, 'un override non tocca il portachiavi');
 
-    const nanako = fixture.run(['serve', '--identity', 'nanako']);
-    assert.equal(nanako.nanakoToken, 'rc-nanako-token');
-    assert.equal(fixture.item('token-nanako').value, 'rc-nanako-token');
-    assert.equal(fixture.rcLoads(), 4, 'il token nanako mancava: Remote Config una volta');
-    fixture.run(['serve', '--identity', 'nanako']);
-    assert.equal(fixture.rcLoads(), 4);
     assert.deepEqual(readdirSync(fixture.store).filter((name) => name.startsWith('test-rc-cache--')).sort(), [
       'test-rc-cache--token-default',
-      'test-rc-cache--token-nanako',
       'test-rc-cache--webhook-secret',
     ]);
   } finally {

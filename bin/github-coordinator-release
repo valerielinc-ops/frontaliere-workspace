@@ -15,7 +15,7 @@
 #   bin/github-coordinator-release migrate-launchd [--dry-run] [--force] [--label <label>]...
 #   bin/github-coordinator-release restart  [--force] [--label <label>]...
 #   bin/github-coordinator-release deploy   [--ref <git-ref>] [--no-restart] [--force]
-#   bin/github-coordinator-release wait-idle [--identity default|nanako]
+#   bin/github-coordinator-release wait-idle [--identity default|<identity>]
 #
 # restart and migrate-launchd wait (IDLE_TIMEOUT_S, default 180) for a
 # coordinator with no queued or running request before stopping it; --force
@@ -41,7 +41,7 @@ CURRENT="$RELEASE_ROOT/current"
 STATE_DIR="${FRONTALIERE_GH_STATE_DIR:-$HOME/Library/Application Support/frontaliere}"
 AGENTS_DIR="${FRONTALIERE_LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}"
 DOMAIN="gui/$(id -u)"
-LABELS="ch.frontaliere.github-coordinator-default ch.frontaliere.github-coordinator-nanako ch.frontaliere.github-webhook-default ch.frontaliere.github-webhook-nanako ch.frontaliere.github-coordinator-health"
+LABELS="ch.frontaliere.github-coordinator-default ch.frontaliere.github-coordinator-consolatoliechtenstein-art ch.frontaliere.github-webhook-default ch.frontaliere.github-coordinator-health"
 
 die() { echo "github-coordinator-release: $*" >&2; exit 1; }
 note() { echo "github-coordinator-release: $*" >&2; }
@@ -218,7 +218,6 @@ wait_coordinator_idle() {
 webhook_port() {
   case "$1" in
     *-default) echo 18787 ;;
-    *-nanako) echo 18788 ;;
   esac
 }
 
@@ -345,7 +344,7 @@ show_status() {
     program="$(plutil -extract ProgramArguments json -o - "$plist" 2>/dev/null | tr -d '\n' | cut -c1-160)"
     echo "$label pid=$(service_pid "$label") program=$program"
   done
-  for identity in default nanako; do
+  for identity in default consolatoliechtenstein-art; do
     echo "owner $identity: pid=$(owner_pid "$identity")"
   done
 }

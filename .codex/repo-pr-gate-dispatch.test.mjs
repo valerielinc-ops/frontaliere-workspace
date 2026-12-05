@@ -18,11 +18,11 @@ import { gateFixture } from './repo-pr-gate-dispatch.fixture.mjs';
 
 test('routes a literal corpus --repo to the corpus checkout', () => {
   assert.equal(
-    explicitRepository('gh pr create --repo nanakokyobashi-rgb/frontaliere-articles --base main'),
-    'nanakokyobashi-rgb/frontaliere-articles',
+    explicitRepository('gh pr create --repo consolatoliechtenstein-art/frontaliere-articles --base main'),
+    'consolatoliechtenstein-art/frontaliere-articles',
   );
   assert.equal(
-    repositoryDirectory('nanakokyobashi-rgb/frontaliere-articles', '/workspace'),
+    repositoryDirectory('consolatoliechtenstein-art/frontaliere-articles', '/workspace'),
     '/workspace/frontaliere-articles',
   );
 });

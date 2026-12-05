@@ -41,22 +41,22 @@ case "${FRONTALIERE_GH_RC_REFRESH:-}" in
 esac
 unset FRONTALIERE_GH_RC_REFRESH
 
-# This owner uses the server namespace. Never route its PAT through the
-# client template, shell output or the credential cache.
-if [ "$coordinator_identity" = "consolatoliechtenstein-art" ]; then
+# The corpus owner (config/corpus-identity.json) uses the server namespace.
+# Never route its PAT through the client template, shell output or the
+# credential cache.
+corpus_owner="$("$coordinator_node" -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).owner)' \
+  "$script_dir/../config/corpus-identity.json" 2>/dev/null || true)"
+if [ -n "$corpus_owner" ] && [ "$coordinator_identity" = "$corpus_owner" ]; then
   exec "$coordinator_node" "$script_dir/github-coordinator-server-auth.mjs" \
     "${FRONTALIERE_GH_COORDINATOR_ENTRY:-$script_dir/github-coordinator.mjs}" \
     ${coordinator_args[@]+"${coordinator_args[@]}"}
 fi
 
-# Remote Config names the owners' credentials GITHUB_PAT / GITHUB_PAT_NANAKO.
+# Remote Config names the default owner's credential GITHUB_PAT.
 # Keep the coordinator's process contract explicit without printing them.
 export_token_aliases() {
   if [ -z "${FRONTALIERE_GH_TOKEN:-}" ] && [ -n "${GITHUB_PAT:-}" ]; then
     export FRONTALIERE_GH_TOKEN="$GITHUB_PAT"
-  fi
-  if [ -z "${FRONTALIERE_GH_TOKEN_NANAKO:-}" ] && [ -n "${GITHUB_PAT_NANAKO:-}" ]; then
-    export FRONTALIERE_GH_TOKEN_NANAKO="$GITHUB_PAT_NANAKO"
   fi
 }
 
@@ -68,11 +68,7 @@ missing_credentials() {
   if [ -z "${FRONTALIERE_GH_WEBHOOK_SECRET:-}" ]; then
     missing="FRONTALIERE_GH_WEBHOOK_SECRET"
   fi
-  if [ "$coordinator_identity" = "nanako" ]; then
-    if [ -z "${FRONTALIERE_GH_TOKEN_NANAKO:-}" ] && [ -z "${GITHUB_PAT_NANAKO:-}" ] && [ -z "${GH_TOKEN:-}" ]; then
-      missing="${missing:+$missing,}FRONTALIERE_GH_TOKEN_NANAKO"
-    fi
-  elif [ -z "${FRONTALIERE_GH_TOKEN:-}" ] && [ -z "${GITHUB_PAT:-}" ] \
+  if [ -z "${FRONTALIERE_GH_TOKEN:-}" ] && [ -z "${GITHUB_PAT:-}" ] \
     && [ -z "${GH_TOKEN:-}" ] && [ -z "${GITHUB_TOKEN:-}" ]; then
     missing="${missing:+$missing,}FRONTALIERE_GH_TOKEN"
   fi

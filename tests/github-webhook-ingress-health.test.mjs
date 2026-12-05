@@ -49,19 +49,17 @@ test('healthy tunnel and listening receivers produce no findings', async () => {
   assert.equal(result.ingress.tunnel.running, true);
   assert.equal(result.ingress.tunnel.readyConnections, 4);
   assert.equal(result.ingress.receivers.default.listening, true);
-  assert.equal(result.ingress.receivers.nanako.listening, true);
   assert.equal(result.nextState.notReadySinceMs, null);
   assert.equal(result.nextState.lastCheckAtMs, 1_000);
 });
 
 test('a refused receiver port raises webhook_receiver_down naming identity and port', async () => {
-  const { probes } = fakeProbes({ refusedPorts: [WEBHOOK_PORTS.nanako] });
+  const { probes } = fakeProbes({ refusedPorts: [WEBHOOK_PORTS.default] });
   const result = await checkIngress({ now: 1_000, probes, enabled: true });
   assert.deepEqual(codes(result.alerts), ['webhook_receiver_down']);
-  assert.match(result.alerts[0].message, /nanako/);
-  assert.match(result.alerts[0].message, /18788/);
-  assert.equal(result.ingress.receivers.nanako.listening, false);
-  assert.equal(result.ingress.receivers.default.listening, true);
+  assert.match(result.alerts[0].message, /default/);
+  assert.match(result.alerts[0].message, /18787/);
+  assert.equal(result.ingress.receivers.default.listening, false);
 });
 
 test('an unready tunnel is a warning within the reconnect grace', async () => {

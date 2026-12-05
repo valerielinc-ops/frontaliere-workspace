@@ -25,9 +25,18 @@ solo la sezione pertinente quando una regola qui sotto non basta.
 | Cartella | Origin | Ruolo |
 |---|---|---|
 | `frontaliere-si-o-no/` | `valerielinc-ops/frontaliere-si-o-no` | Sito, SPA e sorgente del package articoli/engine. |
-| `frontaliere-articles/` | `nanakokyobashi-rgb/frontaliere-articles` | Mirror pubblicatore del corpus e dell'API dati. |
-| `frontaliere-reddit-devvit/` | `nanakokyobashi-rgb/frontaliere-reddit-devvit` | App Devvit indipendente per pubblicare i nuovi articoli su Reddit. |
+| `frontaliere-articles/` | `consolatoliechtenstein-art/frontaliere-articles` | Mirror pubblicatore del corpus e dell'API dati. |
+| `frontaliere-reddit-devvit/` | `consolatoliechtenstein-art/frontaliere-reddit-devvit` | App Devvit indipendente per pubblicare i nuovi articoli su Reddit. |
 | `frontaliere-operator/` | `valerielinc-ops/frontaliere-operator` | Repository operativo privato. |
+
+Corpus e Devvit stanno sull'account `consolatoliechtenstein-art` (l'account
+`nanakokyobashi-rgb` e' sospeso dal 2026-11-29 e dismesso: il nome compare solo
+in riferimenti storici). L'identita' del corpus vive in un solo punto,
+`config/corpus-identity.json` (stesso schema di
+`frontaliere-si-o-no/scripts/lib/corpus-identity.json`), letta dagli strumenti
+della root tramite `bin/corpus-identity.mjs`: se l'account cambia si modifica
+quel file, non gli strumenti. Gli shard uri/vaud/vallese restano su
+`valerielinc-ops`.
 
 `frontaliere-operator/` usa linked worktree e documenta nel repository privato
 il proprio percorso di review e squash merge.
@@ -76,8 +85,15 @@ Per ispezionarli usa GitHub API o la superficie pubblicata.
   sul disco: nel checkout sparse del corpus aggiunge da solo quelli tracciati
   che mancano (`git sparse-checkout add`, nessun contenuto cambia) e nomina
   quelli che non riesce a riportare. Ogni suo fallimento esce con una riga `✖`
-  che dice la causa; `bin/gh-nanako` e il launcher del coordinator riportano
+  che dice la causa; `bin/gh-consolato` e il launcher del coordinator riportano
   quelle righe.
+- Il PAT dell'owner del corpus (`consolatoliechtenstein-art`) vive nel namespace
+  `firebase-server` di Remote Config, chiave `GITHUB_PAT_CONSOLATOLIECHTENSTEIN_ART`
+  (senza scadenza; namespace e chiave sono in `config/corpus-identity.json`). Lo
+  legge solo il coordinatore launchd di quell'identita'
+  (`bin/github-coordinator-server-auth.mjs`) e lo tiene in memoria: non passa
+  dal template client, dal portachiavi della cache ne' da file. Il PAT
+  `GITHUB_PAT_NANAKO` e' morto (403 suspended) e non va piu' usato.
 - Il launcher del coordinator conserva token e webhook secret caricati da Remote
   Config nel portachiavi di macOS (servizio
   `ch.frontaliere.github-coordinator.rc-cache`): per 24 ore un riavvio non
@@ -237,15 +253,19 @@ risposta ancora necessaria restano espliciti, senza promettere autonomia totale.
   sono deduplicati per `X-GitHub-Delivery` e consegnati at-least-once.
 - La configurazione pubblica attuale usa Cloudflare Tunnel sotto
   `frontaliereticino.ch`: `https://gh-default.frontaliereticino.ch/github/webhook`
-  inoltra alla porta locale `18787` e `https://gh-nanako.frontaliereticino.ch/github/webhook`
-  alla `18788`. I receiver sono launch agent macOS persistenti; non mettere il
-  token del tunnel o il secret webhook nei repository.
+  inoltra alla porta locale `18787`. Il receiver e' un launch agent macOS
+  persistente (`ch.frontaliere.github-webhook-default`); non mettere il token
+  del tunnel o il secret webhook nei repository. Il webhook del corpus
+  `consolatoliechtenstein-art/frontaliere-articles` punta allo stesso URL e agli
+  stessi eventi del sito; le sue route sono in `config/github-event-routing.json`
+  (identita' `default`). Il receiver `gh-nanako` (porta `18788`) e' dismesso.
 - GitHub consegna ogni webhook a un solo URL, quindi ogni Mac con un
-  coordinatore ha un proprio webhook. Il Mac host agenti ha un suo tunnel
+  coordinatore ha un proprio webhook. Il Mac host agenti aveva un suo tunnel
   (`com.cloudflare.cloudflared`) con `https://gh-default-agenti.frontaliereticino.ch/github/webhook`
-  e `https://gh-nanako-agenti.frontaliereticino.ch/github/webhook` sulle stesse
-  porte, registrati come webhook separati sui tre repo con lo stesso secret
-  (dal 2026-10-05). In alternativa a un tunnel il receiver puo' inoltrare le
+  registrato come webhook separato con lo stesso secret (dal 2026-10-05): dal
+  2026-12-05 quel nome non si risolve piu' in DNS, nessun repo ha piu' quel
+  webhook e l'host non risponde via SSH; finche' non si ricrea tunnel e webhook
+  le attese li' passano solo dalla riconciliazione periodica. In alternativa a un tunnel il receiver puo' inoltrare le
   consegne a un altro Mac via Tailscale con `--relay
   http://<IP Tailscale>:<porta>/github/webhook`, mentre il ricevente ascolta
   anche su quell'IP con `--extra-host`; il coordinatore deduplica per
@@ -274,9 +294,12 @@ risposta ancora necessaria restano espliciti, senza promettere autonomia totale.
   condiviso deve seguire una PR o una run. Controlla il daemon con
   `bin/gh-frontaliere status` (oppure
   `--compact` esplicito).
-- I coordinatori `default` e `nanako` sono servizi launchd persistenti con label
-  `ch.frontaliere.github-coordinator-default` e
-  `ch.frontaliere.github-coordinator-nanako`; il launcher carica Remote Config
+- I coordinatori `default` e `consolatoliechtenstein-art` sono servizi launchd
+  persistenti con label `ch.frontaliere.github-coordinator-default` e
+  `ch.frontaliere.github-coordinator-consolatoliechtenstein-art` (solo il primo
+  ha un receiver webhook; il secondo autentica con il PAT del namespace server e
+  non riceve eventi). L'identita' `nanako` e' dismessa (plist in
+  `~/Library/LaunchAgents/disabled-20261205/`). Il launcher carica Remote Config
   anche quando un client deve avviare il daemon automaticamente. launchd non
   esegue `bin/` della root ma una release congelata
   (`~/.local/share/frontaliere/github-coordinator/current`): modificare `bin/`
@@ -317,8 +340,9 @@ risposta ancora necessaria restano espliciti, senza promettere autonomia totale.
   sessioni Codex/Claude gia' aperte vanno riavviate. Verifica con `command -v
   gh` e `bin/gh-frontaliere status`.
 - I token restano nel keychain/ambiente e non entrano nel protocollo del socket,
-  nei log o negli artifact. `bin/gh-nanako` seleziona una coda separata per
-  l'identita' del corpus; non usarla per distribuire il carico.
+  nei log o negli artifact. `bin/gh-consolato` seleziona la coda separata
+  dell'identita' dell'owner del corpus (quota condivisa con la CI del corpus:
+  letture, PR e commenti con `gh` normale); non usarla per distribuire il carico.
 
 ## Comandi e worktree
 
@@ -403,11 +427,12 @@ archivi completi.
 ## Git, PR e merge
 
 - `gh` e' autenticato come `valerielinc-ops`. Per il corpus specifica sempre
-  `--repo nanakokyobashi-rgb/frontaliere-articles` quando il comando non viene
+  `--repo consolatoliechtenstein-art/frontaliere-articles` quando il comando non viene
   eseguito sicuramente dal suo checkout.
 - Il sito ha admin; il corpus ha write ma non admin. Gli shard non vanno
   modificati a mano. Se eccezionalmente serve l'identita' del proprietario,
-  usa `bin/gh-nanako` soltanto dopo aver caricato Remote Config.
+  usa `bin/gh-consolato` (il token e' nel coordinatore dell'owner, nessun caricamento di
+  Remote Config nella sessione).
 - Su entrambi i repo: test verdi -> review automatica -> auto-merge dopo
   `## LGTM`. Non mergiare a mano una PR che il ciclo sta seguendo.
 - Repo root `valerielinc-ops/frontaliere-workspace`: nessuna review

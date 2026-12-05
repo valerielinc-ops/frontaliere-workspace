@@ -17,13 +17,14 @@
 
 import { readFileSync, statSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
+import { CORPUS_FULL_NAME } from './corpus-identity.mjs';
 
 export const OWNER_UPDATE_BRANCH_ENV = 'FRONTALIERE_OWNER_UPDATE_BRANCH';
 export const OWNER_UPDATE_BRANCH_OVERRIDE = 'I_UNDERSTAND_UPDATE_BRANCH';
 
 export const GUARDED_REPOS = Object.freeze([
   'valerielinc-ops/frontaliere-si-o-no',
-  'nanakokyobashi-rgb/frontaliere-articles',
+  CORPUS_FULL_NAME,
 ]);
 
 const GUARDED_SET = new Set(GUARDED_REPOS);
@@ -322,7 +323,7 @@ function ghArguments(words) {
     while (position < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[position])) position += 1;
   }
   const program = String(words[position] || '').split('/').pop();
-  if (!['gh', 'gh-frontaliere', 'gh-nanako'].includes(program)) return null;
+  if (!['gh', 'gh-frontaliere', 'gh-consolato'].includes(program)) return null;
   return words.slice(position + 1);
 }
 

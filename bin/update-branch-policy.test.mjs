@@ -16,7 +16,8 @@ import {
 import { GitHubCoordinator } from './github-coordinator.mjs';
 
 const SITE = 'valerielinc-ops/frontaliere-si-o-no';
-const CORPUS = 'nanakokyobashi-rgb/frontaliere-articles';
+import { CORPUS_FULL_NAME } from './corpus-identity.mjs';
+const CORPUS = CORPUS_FULL_NAME;
 const here = dirname(fileURLToPath(import.meta.url));
 
 test('blocca gh pr update-branch per sito e corpus', () => {

@@ -99,7 +99,7 @@ function isAllowed(command) {
     || explicitGhApiInvocation(command)
   ) return false;
   return command.includes('bin/gh-frontaliere')
-    || command.includes('bin/gh-nanako')
+    || command.includes('bin/gh-consolato')
     || command.includes('github-coordinator')
     || (hasPlainGhInvocation(command) && resolvedGhShim());
 }

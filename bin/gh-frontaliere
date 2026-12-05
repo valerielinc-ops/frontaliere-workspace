@@ -80,7 +80,7 @@ function printHelp(topic = '') {
           'Uso: bin/gh-frontaliere <comando gh...>',
           '     bin/gh-frontaliere status [--compact|--full]',
           '     bin/gh-frontaliere events <wait|subscribe|listen|show|audit|result|health|unsubscribe|status|summary|gc|reconcile>',
-          '     bin/gh-frontaliere health [--identity default|nanako] [--alert-only] [--strict]',
+          '     bin/gh-frontaliere health [--identity default|<identity>] [--alert-only] [--strict]',
           '     bin/gh-frontaliere confirm-cancel <request-id>',
           '     bin/gh-frontaliere confirm-workflow-enable <request-id>',
           '',

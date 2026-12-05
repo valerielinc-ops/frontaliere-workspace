@@ -136,10 +136,11 @@ const ARTIFACT_BASE64_OPTION = '--artifact-base64';
 const ARTIFACT_BASE64 = Symbol('artifactBase64');
 const MAX_ARTIFACT_BYTES = 256 * 1024;
 const ARTIFACT_ZIP_PATH = /^\/repos\/[A-Za-z0-9-]+\/(?!\.{1,2}\/)[A-Za-z0-9_.-]+\/actions\/artifacts\/[0-9]+\/zip$/;
-// The persistent services have exactly these two identities.  Other names are
-// used by isolated coordinator unit fixtures and do not represent a production
-// receiver/token route; they remain deliberately unbound here.
-const EVENT_ROUTING_IDENTITIES = new Set(['default', 'nanako']);
+// The only persistent service with a webhook receiver is `default` (the corpus
+// owner's coordinator has no receiver: its routes point to `default`).  Other
+// names are used by isolated coordinator unit fixtures and do not represent a
+// production receiver/token route; they remain deliberately unbound here.
+const EVENT_ROUTING_IDENTITIES = new Set(['default']);
 
 // Fairness key of the coordinator's own reads (reconciliation, workflow names).
 const EVENT_CLIENT_KEY = 'coordinator:events';
@@ -1105,9 +1106,8 @@ export function resolveRealGh() {
 }
 
 function tokenFromEnvironment(identity) {
-  const candidates = identity === 'nanako'
-    ? [process.env.GITHUB_PAT_NANAKO, process.env.FRONTALIERE_GH_TOKEN_NANAKO, process.env.GH_TOKEN]
-    : [process.env.FRONTALIERE_GH_TOKEN, process.env.GITHUB_PAT, process.env.GH_TOKEN, process.env.GITHUB_TOKEN];
+  void identity;
+  const candidates = [process.env.FRONTALIERE_GH_TOKEN, process.env.GITHUB_PAT, process.env.GH_TOKEN, process.env.GITHUB_TOKEN];
   return candidates.find((value) => typeof value === 'string' && value.length > 0) || null;
 }
 
