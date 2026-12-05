@@ -8,14 +8,18 @@ import { tmpdir } from 'node:os';
 import { GitHubCoordinator } from '../bin/github-coordinator.mjs';
 import { GitHubEventBroker } from '../bin/github-event-broker.mjs';
 import { normalizeIdentity } from '../bin/github-coordinator-client.mjs';
+import { CORPUS_FULL_NAME, CORPUS_OWNER, DEVVIT_FULL_NAME } from '../bin/corpus-identity.mjs';
 import {
   assertEventIdentity,
   loadEventRouting,
 } from '../bin/github-event-routing.mjs';
 
 const SITE_REPO = 'valerielinc-ops/frontaliere-si-o-no';
-const CORPUS_REPO = 'nanakokyobashi-rgb/frontaliere-articles';
-const SCHEDULER_REPO = 'nanakokyobashi-rgb/frontaliere-reddit-devvit';
+const CORPUS_REPO = CORPUS_FULL_NAME;
+const SCHEDULER_REPO = DEVVIT_FULL_NAME;
+// Coordinator of the corpus owner: it has a socket but no event routes.
+const CORPUS_OWNER_IDENTITY = CORPUS_OWNER;
+const CORPUS_PARITY_REPO = `${CORPUS_OWNER}/frontaliere-actions-parity`;
 const WORKSPACE_REPO = 'valerielinc-ops/frontaliere-workspace';
 const OPERATOR_REPO = 'valerielinc-ops/frontaliere-operator';
 
@@ -54,12 +58,9 @@ test('la configurazione versionata espone solo le route production attese', () =
   assert.equal(routing.version, 1);
   assert.deepEqual(Object.fromEntries(routing.routes), {
     [SITE_REPO]: 'default',
-    [CORPUS_REPO]: 'nanako',
-    [SCHEDULER_REPO]: 'nanako',
-    'nanakokyobashi-rgb/frontaliere-articolifrontaliere-it': 'nanako',
-    'nanakokyobashi-rgb/frontaliere-articolifrontaliere-en': 'nanako',
-    'nanakokyobashi-rgb/frontaliere-articolifrontaliere-de': 'nanako',
-    'nanakokyobashi-rgb/frontaliere-articolifrontaliere-fr': 'nanako',
+    [CORPUS_REPO]: 'default',
+    [CORPUS_PARITY_REPO]: 'default',
+    [SCHEDULER_REPO]: 'default',
     [WORKSPACE_REPO]: 'default',
     [OPERATOR_REPO]: 'default',
     'anthropics/oss-scanner': 'default',
@@ -67,32 +68,32 @@ test('la configurazione versionata espone solo le route production attese', () =
   });
 });
 
-test('la route del repository operativo accetta default e rifiuta nanako', () => {
+test('la route del repository operativo accetta default e rifiuta il coordinatore dell\'owner del corpus', () => {
   const spec = { repo: OPERATOR_REPO };
   assert.equal(assertEventIdentity({ spec, actualIdentity: 'default' }).expectedIdentity, 'default');
   assert.throws(
-    () => assertEventIdentity({ spec, actualIdentity: 'nanako' }),
+    () => assertEventIdentity({ spec, actualIdentity: CORPUS_OWNER_IDENTITY }),
     (error) => error.code === 'event_identity_mismatch'
-      && error.actualIdentity === 'nanako'
+      && error.actualIdentity === CORPUS_OWNER_IDENTITY
       && error.expectedIdentity === 'default',
   );
 });
 
-test('la route del repository scheduler accetta nanako e rifiuta default', () => {
+test('la route del repository scheduler accetta default e rifiuta il coordinatore dell\'owner del corpus', () => {
   const spec = { repo: SCHEDULER_REPO, resource: 'pull_request' };
-  assert.equal(assertEventIdentity({ spec, actualIdentity: 'nanako' }).expectedIdentity, 'nanako');
+  assert.equal(assertEventIdentity({ spec, actualIdentity: 'default' }).expectedIdentity, 'default');
   assert.throws(
-    () => assertEventIdentity({ spec, actualIdentity: 'default' }),
+    () => assertEventIdentity({ spec, actualIdentity: CORPUS_OWNER_IDENTITY }),
     (error) => error.code === 'event_identity_mismatch'
-      && error.actualIdentity === 'default'
-      && error.expectedIdentity === 'nanako',
+      && error.actualIdentity === CORPUS_OWNER_IDENTITY
+      && error.expectedIdentity === 'default',
   );
 });
 
 test('canonicalizza le identità prima della selezione del coordinatore', () => {
   assert.equal(normalizeIdentity('DEFAULT'), 'default');
   assert.equal(normalizeIdentity(' default '), 'default');
-  assert.equal(normalizeIdentity('nanako\n'), 'nanako');
+  assert.equal(normalizeIdentity(`${CORPUS_OWNER_IDENTITY}\n`), CORPUS_OWNER_IDENTITY);
   assert.equal(normalizeIdentity('worker-test'), 'worker-test');
   assert.throws(
     () => assertEventIdentity({
@@ -106,23 +107,16 @@ test('canonicalizza le identità prima della selezione del coordinatore', () => 
   );
 });
 
-test('gli shard articolo dichiarati si osservano solo tramite nanako, senza wildcard', () => {
-  for (const locale of ['it', 'en', 'de', 'fr']) {
-    const repo = `nanakokyobashi-rgb/frontaliere-articolifrontaliere-${locale}`;
-    const spec = { repo, resource: 'workflow_run', runId: '1595', waitFor: ['success'] };
-    assert.equal(assertEventIdentity({ spec, actualIdentity: 'nanako' }).expectedIdentity, 'nanako');
-    assert.throws(
-      () => assertEventIdentity({ spec, actualIdentity: 'default' }),
-      (error) => error.code === 'event_identity_mismatch' && error.expectedIdentity === 'nanako',
-    );
+test('gli shard articolo non hanno route e restano fail-closed, senza wildcard', () => {
+  for (const owner of [CORPUS_OWNER, 'nanakokyobashi-rgb']) {
+    for (const locale of ['it', 'en', 'de', 'fr']) {
+      const spec = { repo: `${owner}/frontaliere-articolifrontaliere-${locale}`, resource: 'workflow_run', runId: '1595', waitFor: ['success'] };
+      assert.throws(
+        () => assertEventIdentity({ spec, actualIdentity: 'default' }),
+        (error) => error.code === 'event_identity_route_missing',
+      );
+    }
   }
-  assert.throws(
-    () => assertEventIdentity({
-      spec: { repo: 'nanakokyobashi-rgb/frontaliere-articolifrontaliere-es' },
-      actualIdentity: 'nanako',
-    }),
-    (error) => error.code === 'event_identity_route_missing',
-  );
 });
 
 test('canonicalizza anche le identità dichiarate nella configurazione di routing', () => {
@@ -130,22 +124,22 @@ test('canonicalizza anche le identità dichiarate nella configurazione di routin
   const configPath = join(stateDirectory, 'routing.json');
   writeFileSync(configPath, JSON.stringify({
     version: 1,
-    routes: { [CORPUS_REPO]: 'NaNaKo' },
+    routes: { [CORPUS_REPO]: 'Worker-Test' },
   }));
   try {
     const routing = loadEventRouting(configPath);
-    assert.equal(routing.routes.get(CORPUS_REPO), 'nanako');
+    assert.equal(routing.routes.get(CORPUS_REPO), 'worker-test');
   } finally {
     rmSync(stateDirectory, { recursive: true, force: true });
   }
 });
 
-test('rifiuta il corpus sul coordinatore default prima di fetch, subscribe e persist', async () => {
+test('rifiuta il corpus sul coordinatore dell\'owner prima di fetch, subscribe e persist', async () => {
   const stateDirectory = mkdtempSync(join(tmpdir(), 'frontaliere-event-routing-mismatch-'));
   const stateFile = join(stateDirectory, 'events.json');
   let fetchCalls = 0;
   const { broker, coordinator, restoreFetch } = coordinatorFixture({
-    identity: 'DEFAULT ',
+    identity: `${CORPUS_OWNER_IDENTITY.toUpperCase()} `,
     stateDirectory,
     fetchImpl: async () => {
       fetchCalls += 1;
@@ -165,10 +159,10 @@ test('rifiuta il corpus sul coordinatore default prima di fetch, subscribe e per
       (error) => {
         assert.equal(error.code, 'event_identity_mismatch');
         assert.equal(error.repo, CORPUS_REPO);
-        assert.equal(error.actualIdentity, 'default');
-        assert.equal(error.expectedIdentity, 'nanako');
+        assert.equal(error.actualIdentity, CORPUS_OWNER_IDENTITY);
+        assert.equal(error.expectedIdentity, 'default');
         assert.equal(error.exitCode, 2);
-        assert.match(error.nextAction, /--identity.*nanako/);
+        assert.match(error.nextAction, /--identity.*default/);
         return true;
       },
     );
@@ -182,7 +176,7 @@ test('rifiuta il corpus sul coordinatore default prima di fetch, subscribe e per
 });
 
 test('identità sconosciute non possono usare route production mappate', async () => {
-  for (const identity of ['worker-test', 'nanakoo']) {
+  for (const identity of ['worker-test', 'defaultt']) {
     const stateDirectory = mkdtempSync(join(tmpdir(), `frontaliere-event-routing-unknown-${identity}-`));
     const stateFile = join(stateDirectory, 'events.json');
     let fetchCalls = 0;
@@ -208,9 +202,9 @@ test('identità sconosciute non possono usare route production mappate', async (
           assert.equal(error.code, 'event_identity_mismatch');
           assert.equal(error.repo, CORPUS_REPO);
           assert.equal(error.actualIdentity, identity);
-          assert.equal(error.expectedIdentity, 'nanako');
+          assert.equal(error.expectedIdentity, 'default');
           assert.equal(error.exitCode, 2);
-          assert.match(error.nextAction, /--identity.*nanako/);
+          assert.match(error.nextAction, /--identity.*default/);
           return true;
         },
       );
@@ -266,11 +260,11 @@ test('rifiuta una route sconosciuta in modo fail-closed prima di fetch, subscrib
   }
 });
 
-test('accetta una subscription corpus sul coordinatore nanako e riconcilia via fixture', async () => {
+test('accetta una subscription corpus sul coordinatore default e riconcilia via fixture', async () => {
   const stateDirectory = mkdtempSync(join(tmpdir(), 'frontaliere-event-routing-corpus-'));
   const calls = [];
   const { broker, coordinator, restoreFetch } = coordinatorFixture({
-    identity: 'nanako\n',
+    identity: 'default\n',
     stateDirectory,
     fetchImpl: async (url) => {
       calls.push(String(url));
@@ -294,7 +288,7 @@ test('accetta una subscription corpus sul coordinatore nanako e riconcilia via f
     });
     assert.equal(result.ok, true);
     assert.equal(calls.length, 1);
-    assert.match(calls[0], /repos\/nanakokyobashi-rgb\/frontaliere-articles\/actions\/runs\/1595$/);
+    assert.equal(calls[0].endsWith(`/repos/${CORPUS_REPO}/actions/runs/1595`), true);
     assert.equal(broker.state.subscriptions.length, 1);
   } finally {
     restoreFetch();
@@ -376,11 +370,11 @@ test('accetta una subscription workspace sul coordinatore default e riconcilia v
   }
 });
 
-test('blocca reconcile sul coordinatore default prima di REST per una subscription corpus già presente', async () => {
+test('blocca reconcile sul coordinatore dell\'owner prima di REST per una subscription corpus già presente', async () => {
   const stateDirectory = mkdtempSync(join(tmpdir(), 'frontaliere-event-routing-reconcile-'));
   let fetchCalls = 0;
   const { broker, coordinator, restoreFetch } = coordinatorFixture({
-    identity: 'default',
+    identity: CORPUS_OWNER_IDENTITY,
     stateDirectory,
     fetchImpl: async () => {
       fetchCalls += 1;
@@ -401,8 +395,8 @@ test('blocca reconcile sul coordinatore default prima di REST per una subscripti
       (error) => {
         assert.equal(error.code, 'event_identity_mismatch');
         assert.equal(error.repo, CORPUS_REPO);
-        assert.equal(error.actualIdentity, 'default');
-        assert.equal(error.expectedIdentity, 'nanako');
+        assert.equal(error.actualIdentity, CORPUS_OWNER_IDENTITY);
+        assert.equal(error.expectedIdentity, 'default');
         assert.equal(error.exitCode, 2);
         return true;
       },
@@ -419,15 +413,15 @@ test('rifiuta webhook con route mismatch o sconosciuta dopo la firma, senza pend
   const cases = [
     {
       name: 'mismatch',
-      identity: 'DEFAULT',
+      identity: CORPUS_OWNER_IDENTITY,
       subscriptionRepo: CORPUS_REPO,
       payloadRepo: CORPUS_REPO,
       code: 'event_identity_mismatch',
-      expectedIdentity: 'nanako',
+      expectedIdentity: 'default',
     },
     {
       name: 'route mancante',
-      identity: 'nanako\n',
+      identity: 'default\n',
       subscriptionRepo: CORPUS_REPO,
       payloadRepo: 'unknown-owner/unknown-repo',
       code: 'event_identity_route_missing',
@@ -439,15 +433,15 @@ test('rifiuta webhook con route mismatch o sconosciuta dopo la firma, senza pend
       subscriptionRepo: CORPUS_REPO,
       payloadRepo: CORPUS_REPO,
       code: 'event_identity_mismatch',
-      expectedIdentity: 'nanako',
+      expectedIdentity: 'default',
     },
     {
-      name: 'identità nanakoo non configurata',
-      identity: 'nanakoo',
+      name: 'identità defaultt non configurata',
+      identity: 'defaultt',
       subscriptionRepo: CORPUS_REPO,
       payloadRepo: CORPUS_REPO,
       code: 'event_identity_mismatch',
-      expectedIdentity: 'nanako',
+      expectedIdentity: 'default',
     },
   ];
 
@@ -514,7 +508,7 @@ test('usa il payload firmato quando il caller passa un payload in conflitto', ()
   const stateDirectory = mkdtempSync(join(tmpdir(), 'frontaliere-event-routing-webhook-conflict-'));
   const secret = 'routing-conflict-secret';
   const { broker, coordinator, restoreFetch } = coordinatorFixture({
-    identity: 'default',
+    identity: CORPUS_OWNER_IDENTITY,
     stateDirectory,
     fetchImpl: async () => { throw new Error('signed payload guard must not fetch'); },
     webhookSecret: secret,
@@ -553,8 +547,8 @@ test('usa il payload firmato quando il caller passa un payload in conflitto', ()
       }),
       (error) => error.code === 'event_identity_mismatch'
         && error.repo === CORPUS_REPO
-        && error.actualIdentity === 'default'
-        && error.expectedIdentity === 'nanako'
+        && error.actualIdentity === CORPUS_OWNER_IDENTITY
+        && error.expectedIdentity === 'default'
         && error.exitCode === 2,
     );
     assert.deepEqual({

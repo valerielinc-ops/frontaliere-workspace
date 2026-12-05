@@ -42,10 +42,6 @@ export const RC_CACHE_VALUES = Object.freeze({
     { account: 'token-default', exportAs: 'FRONTALIERE_GH_TOKEN', sources: ['FRONTALIERE_GH_TOKEN', 'GITHUB_PAT'] },
     WEBHOOK_SECRET,
   ]),
-  nanako: Object.freeze([
-    { account: 'token-nanako', exportAs: 'FRONTALIERE_GH_TOKEN_NANAKO', sources: ['FRONTALIERE_GH_TOKEN_NANAKO', 'GITHUB_PAT_NANAKO'] },
-    WEBHOOK_SECRET,
-  ]),
 });
 
 function normalizedIdentity(identity = 'default') {
@@ -198,7 +194,7 @@ function main(argv = process.argv.slice(2)) {
     persistCredentials(identity, { only });
     return;
   }
-  throw new Error('usage: github-coordinator-rc-cache.mjs <hydrate [--any]|persist --only NAMES> --identity <default|nanako>');
+  throw new Error('usage: github-coordinator-rc-cache.mjs <hydrate [--any]|persist --only NAMES> --identity <default>');
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

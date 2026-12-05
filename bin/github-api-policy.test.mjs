@@ -71,9 +71,9 @@ test('keeps pull-request watch guidance actionable', () => {
 
 test('allows the shared coordinator wrappers', () => {
   assert.equal(containsDirectCall('bin/gh-frontaliere pr view 123'), false);
-  assert.equal(containsDirectCall('bin/gh-nanako run view 456'), false);
+  assert.equal(containsDirectCall('bin/gh-consolato run view 456'), false);
   assert.equal(runPolicy('bin/gh-frontaliere pr view 123').status, 0);
-  assert.equal(runPolicy('bin/gh-nanako run view 456').status, 0);
+  assert.equal(runPolicy('bin/gh-consolato run view 456').status, 0);
 });
 
 test('recognizes polling only when a status query is looped or followed by sleep', () => {

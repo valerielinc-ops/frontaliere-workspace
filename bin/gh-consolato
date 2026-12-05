@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# gh, ma con l'identita' dell'owner del corpus (config/corpus-identity.json)
+# invece di valerielinc-ops.
+#
+#   bin/gh-consolato repo view consolatoliechtenstein-art/frontaliere-articles
+#   bin/gh-consolato api -X GET repos/consolatoliechtenstein-art/frontaliere-articles
+#
+# Il token NON passa da qui: vive nel namespace firebase-server di Remote Config
+# (chiave patRemoteConfig.key del file di identita') e lo carica il coordinatore
+# launchd ch.frontaliere.github-coordinator-<owner> (bin/github-coordinator-server-auth.mjs),
+# che lo tiene in memoria. Questo wrapper seleziona soltanto quella coda.
+#
+# Quota: l'owner e' lo stesso account che usa la CI del corpus, quindi la quota
+# e' condivisa. Per letture, PR e commenti usa il `gh` normale (identita'
+# default, valerielinc-ops ha push sul corpus); questo wrapper serve solo per
+# cio' che richiede davvero l'owner.
+
+set -uo pipefail
+
+_here="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+_identity="$(node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).owner)' \
+  "$_here/../config/corpus-identity.json" 2>/dev/null)"
+if [ -z "$_identity" ]; then
+  echo "✖ config/corpus-identity.json illeggibile: owner del corpus sconosciuto." >&2
+  exit 1
+fi
+
+exec env FRONTALIERE_GH_IDENTITY="$_identity" GH_HOST=github.com "$_here/gh" "$@"

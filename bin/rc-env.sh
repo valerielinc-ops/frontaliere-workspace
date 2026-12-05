@@ -10,7 +10,7 @@
 # perche' quello script e' non-bloccante per design (exit 0 anche quando non
 # carica nulla) — in locale un silenzio del genere e' indistinguibile da un
 # successo, e si finisce a debuggare l'assenza di una chiave invece dell'auth.
-# Ogni fallimento esce con una riga "✖" che ne dice la causa: gh-nanako e il
+# Ogni fallimento esce con una riga "✖" che ne dice la causa: gh-consolato e il
 # launcher del coordinator riportano quelle righe.
 
 set -uo pipefail

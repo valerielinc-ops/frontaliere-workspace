@@ -52,7 +52,7 @@ La root del workspace e' **`~/Projects/frontaliere`**, ed e' da li' che vanno
 lanciati Claude Code o Codex — non da dentro un repo, e non da `~/Projects`.
 
 `.backlog/` (nella root) tiene lo stato delle sessioni lunghe — il resto del contenuto
-della root (agenti, secret, gh-nanako, i due repo figli) e' spiegato in dettaglio piu'
+della root (agenti, secret, gh-consolato, i due repo figli) e' spiegato in dettaglio piu'
 sotto in questo stesso file.
 
 Aprirla dalla root e' cio' che rende possibile il lavoro che **attraversa** i due
@@ -73,10 +73,10 @@ I percorsi di questo documento sono relativi alla root, quindi
 | Cartella | Origin | Cos'e' |
 |---|---|---|
 | `frontaliere-si-o-no/` | `valerielinc-ops/frontaliere-si-o-no` | Il sito + la SPA (stack e conteggi in `package.json`/`.github/workflows`). |
-| `frontaliere-articles/` | `nanakokyobashi-rgb/frontaliere-articles` | Copia mirrorata del corpus + engine, che pubblica la superficie dati. Vedi la sezione sotto: e' un mirror, non l'originale. |
+| `frontaliere-articles/` | `consolatoliechtenstein-art/frontaliere-articles` | Copia mirrorata del corpus + engine, che pubblica la superficie dati. Vedi la sezione sotto: e' un mirror, non l'originale. |
 
 C'e' anche un terzo repo, piu' piccolo e indipendente dal ciclo sopra:
-`frontaliere-reddit-devvit/` (`nanakokyobashi-rgb/frontaliere-reddit-devvit`, privato,
+`frontaliere-reddit-devvit/` (`consolatoliechtenstein-art/frontaliere-reddit-devvit`, privato,
 push aggiunto il 2026-08-25) — l'app Devvit che posta i nuovi articoli del blog su
 r/frontaliere, sostituendo il poster API-key bloccato dalla review Data Access
 Request di Reddit. Nessun `.git` prima di quella data: era lavoro locale non
@@ -114,7 +114,7 @@ frontaliere-si-o-no/packages/articles          ← la sorgente di verita' del co
    │
    │  mirror-articles-corpus.yml  (workflow_dispatch, MANUALE, serve ARTICLES_REPO_PAT)
    ↓
-nanakokyobashi-rgb/frontaliere-articles        ← una copia mirrorata, non l'originale
+consolatoliechtenstein-art/frontaliere-articles ← una copia mirrorata, non l'originale
    │
    │  publish-api.yml  (push su main che tocca content/, engine/, scripts/build-api.mjs)
    ├─> build-api.mjs  →  dist/api/  →  GitHub Pages
@@ -292,7 +292,7 @@ Sono di **due account diversi**, e questo cambia i comandi. `gh` e' autenticato 
 | repo | owner | push | admin | merge delle PR |
 |---|---|---|---|---|
 | `frontaliere-si-o-no` | `valerielinc-ops` | si' | **si'** | **mai a mano** — `tests` verde → `pr-review-loop` → auto-merge su `## LGTM` |
-| `frontaliere-articles` | `nanakokyobashi-rgb` | si' | **no** | **come il sito**: `tests` verde → review → auto-merge su `## LGTM` |
+| `frontaliere-articles` | `consolatoliechtenstein-art` | si' | **no** | **come il sito**: `tests` verde → review → auto-merge su `## LGTM` |
 | `frontaliere-workspace` (root) | `valerielinc-ops` | si' | **si'** | nessuna review: `gh pr merge <N> --auto --squash`, GitHub mergia quando `sanity` (`PR sanity`) e' verde |
 
 Il check `sanity` del repo root e' obbligatorio dal 2026-10-02 per il ruleset
@@ -307,39 +307,42 @@ qualunque comando lanciato da altrove (o con `-R` sottinteso) finisce sul repo d
 sito senza avvisare:
 
 ```bash
-gh pr create --repo nanakokyobashi-rgb/frontaliere-articles --base main --head <branch> ...
-gh pr list   --repo nanakokyobashi-rgb/frontaliere-articles --state open
-gh run list  --repo nanakokyobashi-rgb/frontaliere-articles --workflow=publish-api.yml
+gh pr create --repo consolatoliechtenstein-art/frontaliere-articles --base main --head <branch> ...
+gh pr list   --repo consolatoliechtenstein-art/frontaliere-articles --state open
+gh run list  --repo consolatoliechtenstein-art/frontaliere-articles --workflow=publish-api.yml
 ```
 
-### Su 11 repo di nanako, `gh` normale e' in sola lettura — e sembra un bug
+### Permessi sull'account del corpus e identita' dell'owner
 
-Misurato il 2026-08-18 su tutti e 114 i repo dei due account:
+Corpus e Devvit sono passati dall'account `nanakokyobashi-rgb` (sospeso il
+2026-11-29, `GITHUB_PAT_NANAKO` morto, dismesso il 2026-12-05) a
+`consolatoliechtenstein-art`. Diritti di `valerielinc-ops` misurati il
+2026-12-05: **push** su `frontaliere-articles` e `frontaliere-reddit-devvit`,
+sola **lettura** sugli 8 shard articoli (il sito ci scrive con le deploy key e
+col PAT dell'owner). Gli shard uri/vaud/vallese restano su `valerielinc-ops`.
 
-| account | repo | diritti di `valerielinc-ops` |
-|---|---|---|
-| `valerielinc-ops` | 93 | **ADMIN su tutti e 93** |
-| `nanakokyobashi-rgb` | 21 | WRITE su 10, **READ su 11** |
-
-Gli 11 in sola lettura sono shard: `frontaliere-{uri,vallese,vaud}-{de,fr,en}` piu'
-`frontaliere-{vallese,vaud}-it`. Non e' una regola — `frontaliere-uri-it` e'
-scrivibile e i suoi fratelli no: e' un invito da collaboratore applicato a mano e
-in modo incompleto. Non ci sono inviti pendenti da accettare (verificato).
-
-Su quegli 11, un `gh` o un `git push` torna **403**, che su un repo pubblico si
-legge come un problema di token e non lo e': il token e' giusto, e' l'account a non
-avere il diritto. Il rimedio e' il PAT del proprietario, che sta in Remote Config:
+Un `gh` o un `git push` normale sugli 8 shard articoli torna **403**, che su un
+repo pubblico si legge come un problema di token e non lo e': e' l'account a non
+avere il diritto. Il rimedio e' l'identita' dell'owner, che passa dal
+coordinatore e non da un token nella sessione:
 
 ```bash
-bin/gh-nanako api repos/nanakokyobashi-rgb/frontaliere-uri-de --jq .permissions
-bin/gh-nanako pr list --repo nanakokyobashi-rgb/frontaliere-uri-de
+bin/gh-consolato api -X GET repos/consolatoliechtenstein-art/frontaliere-articles --jq .permissions
 ```
 
-`GITHUB_PAT_NANAKO` e' **admin su tutti e 21** i repo di nanako, con scope
-`repo`, `workflow`, `admin:org` e `delete_repo`. Quindi l'autonomia piena c'e',
-ma passa da un'identita' diversa — e per questo `bin/gh-nanako` non e' il default:
-sul corpus e sui 10 shard scrivibili il `gh` normale basta, e lascia le tracce
-sull'account giusto.
+Il PAT dell'owner sta nel namespace `firebase-server` di Remote Config, chiave
+`GITHUB_PAT_CONSOLATOLIECHTENSTEIN_ART` (senza scadenza), letta dal coordinatore
+launchd `ch.frontaliere.github-coordinator-consolatoliechtenstein-art`. Namespace
+e chiave sono in `config/corpus-identity.json`. La quota e' **condivisa con la
+CI del corpus**: per letture, PR e commenti usa il `gh` normale (identita'
+`default`) e tieni `bin/gh-consolato` per cio' che richiede davvero l'owner.
+Per questo `bin/gh-consolato` non e' il default: sul corpus il `gh` normale basta
+e lascia le tracce sull'account giusto.
+
+*Storico (2026-08-18, account nanako):* `valerielinc-ops` aveva WRITE su 10 dei
+21 repo di nanako e sola lettura sugli altri 11 (shard
+`frontaliere-{uri,vallese,vaud}-{de,fr,en}` e `frontaliere-{vallese,vaud}-it`),
+risolto con `GITHUB_PAT_NANAKO`.
 
 In pratica la distinzione conta poco: gli shard sono target di deploy generati e
 non si toccano a mano (vedi «Gli shard che NON vanno clonati»). Se serve
@@ -585,17 +588,17 @@ sapere prima di toccare qualunque cosa qui:
 | `engine/` (+ `index.ts`, `articleSections.ts`) | `mirror-articles-engine.yml` | **automatico**: `push` sui path dell'engine + `schedule` 6h |
 | `content/` | `mirror-articles-corpus.yml` | **manuale**, dispatch-only, in via di cancellazione (non prima del 2026-08-09) |
 
-Il mirror dell'engine apre una **PR** su nanako, non pusha sul suo `main`, e ha
+Il mirror dell'engine apre una **PR** sul corpus, non pusha sul suo `main`, e ha
 una allowlist fail-closed sul diff staged: non puo' nominare `content/`, che era
 la meta' distruttiva del vecchio mirror (`rm -rf content`). E' quello split a
 renderlo automatizzabile.
 
 **Perche' e' stato creato (2026-08-05).** Fino al cutover del 2026-08-02 il
 corpus mirror era l'unico portatore del codice. Disabilitarlo — giustamente,
-perche' nanako ora *genera* il corpus e un `rm -rf content` lo cancellerebbe —
+perche' il corpus ora *genera* il corpus e un `rm -rf content` lo cancellerebbe —
 ha lasciato `engine/` senza via di discesa, **senza che niente lo dicesse**.
 Nove commit hanno toccato l'engine, i quattro piu' recenti non sono mai
-arrivati, e poiche' e' nanako a rendere le pagine articolo, ogni articolo
+arrivati, e poiche' e' il corpus a rendere le pagine articolo, ogni articolo
 pubblicato nel frattempo e' uscito dall'engine pre-fix. Si vedeva solo come
 `audit:footer-root-presence` passato da 23 a 3608.
 
@@ -604,7 +607,7 @@ dimostra via AST che nulla sotto `packages/articles` importa fuori — ed e'
 quello a rendere l'engine copiabile. Ma copre gli **import**, e
 `SiteShellContract` **non ha forma di import**: spedire l'engine senza la sua
 meta' `host/` da' `TypeError: <membro> is not a function` a render time, dietro
-una CI verde. E' successo davvero: nanako riportava 40/40 e parity 8/8 mentre lo
+una CI verde. E' successo davvero: il corpus riportava 40/40 e parity 8/8 mentre lo
 faceva, perche' `node --test` non importa TypeScript e leggeva l'engine come
 testo. Ora c'e' un gate runtime che avvia il bootstrap vero (41 membri).
 **Se tocchi il contratto, la meta' `host/` va spedita nello stesso giro.**
@@ -1095,18 +1098,21 @@ col login automatico si apre da sola. Dopo un riavvio controlla
 (porta 5900, gia' attiva) attraverso Tailscale.
 
 **Webhook GitHub.** GitHub consegna ogni webhook a un solo URL, e il tunnel
-di `gh-default`/`gh-nanako.frontaliereticino.ch` finisce sul Mac principale.
+di `gh-default.frontaliereticino.ch` finisce sul Mac principale (il receiver
+`gh-nanako`, porta 18788, e' dismesso dal 2026-12-05).
 Fino al 2026-10-05 i coordinatori di questo Mac avevano `webhookEvents: 0` e
 vedevano PR e run solo con la riconciliazione periodica (verificato: una POST
 all'URL pubblico non arrivava al receiver locale). Dal 2026-10-05 questo Mac ha
 un proprio tunnel, il launch agent `com.cloudflare.cloudflared`
 (`launchctl print gui/$(id -u)/com.cloudflare.cloudflared`), con
-`https://gh-default-agenti.frontaliereticino.ch/github/webhook` -> 18787 e
-`https://gh-nanako-agenti.frontaliereticino.ch/github/webhook` -> 18788. Sono
-registrati come webhook separati, con gli stessi eventi e lo stesso secret, su
-`frontaliere-si-o-no`, `frontaliere-workspace` (identita' default) e
-`frontaliere-articles` (identita' nanako); gli URL del Mac principale restano
-attivi. Non reinstallare `cloudflared` e non toccarne il token. I receiver
+`https://gh-default-agenti.frontaliereticino.ch/github/webhook` -> 18787
+(registrato come webhook separato, con gli stessi eventi e lo stesso secret, su
+`frontaliere-si-o-no`, `frontaliere-workspace` e `frontaliere-articles`).
+**Stato al 2026-12-05:** quel nome non si risolve piu' in DNS, nessun repo ha piu'
+quel webhook e il Mac host agenti non risponde via SSH: finche' non si ricrea
+tunnel e webhook, i coordinatori di questo Mac attendono solo con la
+riconciliazione periodica. Il webhook del corpus consolato punta all'URL del Mac
+principale (`gh-default`). Non reinstallare `cloudflared` e non toccarne il token. I receiver
 ascoltano anche sull'IP Tailscale (`--extra-host`, nel plist
 `~/Library/LaunchAgents/ch.frontaliere.github-webhook-<identita'>.plist`), cosi'
 un altro Mac puo' inoltrare con `--relay`. Dopo una modifica del plist:

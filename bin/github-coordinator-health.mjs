@@ -6,6 +6,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import { CORPUS_COORDINATOR_IDENTITY } from './corpus-identity.mjs';
 import {
   accessSync,
   constants as fsConstants,
@@ -37,7 +38,9 @@ export const LAUNCHD_SPAWN_SCHEDULED_STATE = 'spawn scheduled';
 // raising an alert.
 export const HEALTH_PROBE_TIMEOUT_MS = 10_000;
 export const ALERT_ONLY_REPEAT_MS = 60 * 60 * 1_000;
-const DEFAULT_IDENTITIES = ['default', 'nanako'];
+// `default` has the webhook receiver; the corpus owner's coordinator exposes
+// only its socket (no receiver: webhook routes for its repos go to `default`).
+const DEFAULT_IDENTITIES = ['default', CORPUS_COORDINATOR_IDENTITY];
 const ALERT_ONLY_STATE_FILE = 'github-coordinator-health-alert-only.json';
 
 // Public webhook ingress: GitHub -> Cloudflare Tunnel (cloudflared) -> local
@@ -45,7 +48,7 @@ const ALERT_ONLY_STATE_FILE = 'github-coordinator-health-alert-only.json';
 // When the tunnel has no connector Cloudflare answers 530; when the receiver is
 // down cloudflared answers 502. GitHub never retries either, so both must be
 // visible locally instead of only as Cloudflare 5xx on the site monitor.
-export const WEBHOOK_PORTS = Object.freeze({ default: 18787, nanako: 18788 });
+export const WEBHOOK_PORTS = Object.freeze({ default: 18787 });
 export const INGRESS_PROBE_TIMEOUT_MS = 2_000;
 // cloudflared reconnects on its own after network changes; only a tunnel that
 // stays unready past this grace is an incident.

@@ -5,6 +5,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const [entry, ...args] = process.argv.slice(2);
 
+const identityPath = new URL('../config/corpus-identity.json', import.meta.url);
+
 try {
   const workspace = process.env.WORKSPACE || fileURLToPath(new URL('..', import.meta.url));
   const tokenHelper = resolve(workspace,
@@ -12,11 +14,12 @@ try {
   const { getServiceAccountAccessToken } = await import(pathToFileURL(tokenHelper));
   const credentialPath = process.env.GOOGLE_APPLICATION_CREDENTIALS ||
     resolve(homedir(), '.config/frontaliere/sa-frontaliere-ticino.json');
+  const { patRemoteConfig } = JSON.parse(readFileSync(identityPath, 'utf8'));
   const credentials = JSON.parse(readFileSync(credentialPath, 'utf8'));
   if (!credentials.project_id) throw new Error('Missing Firebase project ID');
   const project = 'projects/' + encodeURIComponent(credentials.project_id);
   const endpoint = new URL('https://firebaseremoteconfig.googleapis.com/v1/' +
-    project + '/namespaces/firebase-server/remoteConfig');
+    project + '/namespaces/' + encodeURIComponent(patRemoteConfig.namespace) + '/remoteConfig');
   endpoint.searchParams.set('project', project);
   const accessToken = await getServiceAccountAccessToken(
     credentials, 'https://www.googleapis.com/auth/firebase.remoteconfig');
@@ -29,7 +32,7 @@ try {
     process.exit(1);
   }
   const template = await response.json();
-  const key = 'GITHUB_PAT_CONSOLATOLIECHTENSTEIN_ART';
+  const key = patRemoteConfig.key;
   const parameters = [template, ...Object.values(template.parameterGroups || {})];
   const parameter = parameters.find((group) => Object.hasOwn(group.parameters || {}, key));
   const token = parameter?.parameters[key].defaultValue?.value;

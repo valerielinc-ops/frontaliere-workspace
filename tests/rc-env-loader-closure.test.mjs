@@ -32,7 +32,7 @@ import {
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const RC_ENV = join(ROOT, 'bin', 'rc-env.sh');
 const CLOSURE = join(ROOT, 'bin', 'rc-loader-closure.mjs');
-const GH_NANAKO = join(ROOT, 'bin', 'gh-nanako');
+const GH_CONSOLATO = join(ROOT, 'bin', 'gh-consolato');
 
 const LOADER = 'generator/scripts/load-rc-env.mjs';
 const GUARD = 'generator/scripts/lib/guard.mjs';
@@ -235,75 +235,44 @@ test('un loader che muore non viene raccontato come un problema di auth', () => 
   }
 });
 
-// --- gh-nanako vero, con rc-env.sh e gh finti accanto ---
+// --- gh-consolato vero, con config e gh finti accanto ---
 
-function nanakoFixture(rcEnvSource) {
-  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'frontaliere-gh-nanako-')));
+function consolatoFixture(identityJson) {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'frontaliere-gh-consolato-')));
   const bin = join(directory, 'bin');
-  const temporary = join(directory, 'tmp');
+  const config = join(directory, 'config');
   mkdirSync(bin);
-  mkdirSync(temporary);
-  copyFileSync(GH_NANAKO, join(bin, 'gh-nanako'));
-  chmodSync(join(bin, 'gh-nanako'), 0o755);
-  writeFileSync(join(bin, 'rc-env.sh'), rcEnvSource);
-  writeFileSync(join(bin, 'gh'), '#!/bin/bash\nprintf "token=%s identity=%s args=%s\\n" "$GH_TOKEN" "$FRONTALIERE_GH_IDENTITY" "$*"\n');
+  mkdirSync(config);
+  copyFileSync(GH_CONSOLATO, join(bin, 'gh-consolato'));
+  chmodSync(join(bin, 'gh-consolato'), 0o755);
+  if (identityJson !== null) writeFileSync(join(config, 'corpus-identity.json'), identityJson);
+  writeFileSync(join(bin, 'gh'), '#!/bin/bash\nprintf "token=%s identity=%s args=%s\\n" "${GH_TOKEN:-}" "$FRONTALIERE_GH_IDENTITY" "$*"\n');
   chmodSync(join(bin, 'gh'), 0o755);
   return {
-    run: (args, extraEnv = {}) => spawnSync(join(bin, 'gh-nanako'), args, {
+    run: (args) => spawnSync(join(bin, 'gh-consolato'), args, {
       encoding: 'utf8',
-      env: { PATH: process.env.PATH, HOME: directory, TMPDIR: temporary, ...extraEnv },
+      env: { PATH: process.env.PATH, HOME: directory },
     }),
-    leftovers: () => readdirSync(temporary),
-    sourced: () => existsSync(join(directory, 'sourced')),
-    directory,
     cleanup: () => rmSync(directory, { recursive: true, force: true }),
   };
 }
 
-test('gh-nanako riporta la causa detta da rc-env.sh e l\'errore di node, non il resto', () => {
-  const fixture = nanakoFixture(`echo "📦 Remote Config: 0 params available" >&2
-echo "Error [ERR_MODULE_NOT_FOUND]: Cannot find module 'lib/guard.mjs'" >&2
-echo "    at finalizeResolution (node:internal/modules/esm/resolve:274:11)" >&2
-echo "✖ Il loader di Remote Config e' uscito con stato 1: l'errore di node e' qui sopra." >&2
-return 1
-`);
+test('gh-consolato seleziona l\'identita\' dell\'owner da config/corpus-identity.json, senza token', () => {
+  const owner = JSON.parse(readFileSync(join(ROOT, 'config', 'corpus-identity.json'), 'utf8')).owner;
+  const fixture = consolatoFixture(readFileSync(join(ROOT, 'config', 'corpus-identity.json'), 'utf8'));
+  const other = consolatoFixture(JSON.stringify({ owner: 'altro-account-di-prova' }));
+  const broken = consolatoFixture(null);
   try {
-    const failed = fixture.run(['api', 'user']);
+    const ok = fixture.run(['api', '-X', 'GET', 'repos/x']);
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.equal(ok.stdout, `token= identity=${owner} args=api -X GET repos/x\n`);
+    assert.equal(other.run(['pr', 'list']).stdout, 'token= identity=altro-account-di-prova args=pr list\n');
+    const failed = broken.run(['api', 'user']);
     assert.equal(failed.status, 1);
-    assert.equal(failed.stdout, '');
-    assert.match(failed.stderr, /^✖ GITHUB_PAT_NANAKO non disponibile\.$/m);
-    assert.match(failed.stderr, /^ {2}Error \[ERR_MODULE_NOT_FOUND\]: Cannot find module 'lib\/guard\.mjs'$/m);
-    assert.match(failed.stderr, /^ {2}✖ Il loader di Remote Config e' uscito con stato 1/m);
-    assert.doesNotMatch(failed.stderr, /params available|finalizeResolution|non ha risposto/);
-    assert.deepEqual(fixture.leftovers(), [], 'nessun file temporaneo lasciato');
+    assert.match(failed.stderr, /^✖ config\/corpus-identity\.json illeggibile/m);
   } finally {
     fixture.cleanup();
-  }
-});
-
-test('gh-nanako senza una causa dichiarata tiene il messaggio generico, e con il PAT passa a gh', () => {
-  const mute = nanakoFixture('return 1\n');
-  const loading = nanakoFixture(`touch "$HOME/sourced"
-export GITHUB_PAT_NANAKO='pat-di-prova'
-`);
-  try {
-    const failed = mute.run(['api', 'user']);
-    assert.equal(failed.status, 1);
-    assert.match(failed.stderr, /^ {2}Remote Config non ha risposto\. Prova: source bin\/rc-env\.sh$/m);
-    assert.deepEqual(mute.leftovers(), []);
-
-    const loaded = loading.run(['api', 'repos/x']);
-    assert.equal(loaded.status, 0, loaded.stderr);
-    assert.equal(loaded.stdout, 'token=pat-di-prova identity=nanako args=api repos/x\n');
-    assert.deepEqual(loading.leftovers(), []);
-    assert.ok(loading.sourced());
-
-    rmSync(join(loading.directory, 'sourced'));
-    const preset = loading.run(['api', 'repos/x'], { GITHUB_PAT_NANAKO: 'gia-in-ambiente' });
-    assert.equal(preset.stdout, 'token=gia-in-ambiente identity=nanako args=api repos/x\n');
-    assert.equal(loading.sourced(), false, 'un PAT gia\' in ambiente non passa da rc-env.sh');
-  } finally {
-    mute.cleanup();
-    loading.cleanup();
+    other.cleanup();
+    broken.cleanup();
   }
 });
