@@ -88,6 +88,57 @@ export function isGitCredentialCommand(args) {
     && ['get', 'store', 'erase'].includes(args[2]);
 }
 
+/**
+ * Il coordinatore non inoltra lo stdin del client (il figlio gh parte con
+ * stdin ignorato): un comando che lo legge riceverebbe un input vuoto, e
+ * `gh secret set` salverebbe un secret vuoto con 201. Ritorna il messaggio di
+ * rifiuto, o null se la richiesta non dipende dallo stdin.
+ */
+export function stdinNotForwardedViolation(args) {
+  if (!Array.isArray(args)) return null;
+  const positionals = args.filter((arg) => !arg.startsWith('-'));
+  const [group, sub] = positionals;
+  const has = (...names) => args.some((arg) => names.some((name) => arg === name || arg.startsWith(`${name}=`)));
+  const hasShort = (letter) => args.some((arg) => /^-[a-zA-Z]/.test(arg) && !arg.startsWith('--') && arg.startsWith(`-${letter}`));
+  const valueOf = (...names) => {
+    const found = [];
+    for (let i = 0; i < args.length; i += 1) {
+      for (const name of names) {
+        if (args[i] === name) found.push(args[i + 1]);
+        else if (args[i].startsWith(`${name}=`)) found.push(args[i].slice(name.length + 1));
+      }
+    }
+    return found;
+  };
+  const fileHint = 'Scrivi il contenuto in un file e passa il percorso assoluto (file 0600).';
+
+  if (group === 'secret' && sub === 'set') {
+    const hasBody = has('--body', '--body-file', '--env-file') || hasShort('b') || hasShort('f');
+    if (!hasBody) {
+      return 'lo stdin non viene inoltrato dal coordinatore: `gh secret set NAME < file` salverebbe un valore vuoto. '
+        + 'Usa `gh secret set NAME --body-file /percorso/assoluto` (file 0600).';
+    }
+  }
+  if (group === 'api' && valueOf('--input').includes('-')) {
+    return 'lo stdin non viene inoltrato dal coordinatore: `--input -` invierebbe un corpo vuoto (422). '
+      + `${fileHint} Usa \`--input /percorso/assoluto\`.`;
+  }
+  if ((group === 'pr' || group === 'issue') && ['create', 'edit', 'comment', 'review', 'close', 'reopen'].includes(sub)) {
+    const stdinFile = valueOf('--body-file', '-F').includes('-')
+      || args.some((arg, i) => arg === '-F' && args[i + 1] === '-');
+    if (stdinFile) {
+      return 'lo stdin non viene inoltrato dal coordinatore: `--body-file -` produrrebbe un body vuoto. '
+        + `${fileHint} Usa \`--body-file /percorso/assoluto\`.`;
+    }
+  }
+  if (group === 'release' && ['create', 'edit'].includes(sub)
+    && (valueOf('--notes-file', '-F').includes('-'))) {
+    return 'lo stdin non viene inoltrato dal coordinatore: `--notes-file -` produrrebbe note vuote. '
+      + `${fileHint} Usa \`--notes-file /percorso/assoluto\`.`;
+  }
+  return null;
+}
+
 export function stateDirectory() {
   return process.env.FRONTALIERE_GH_STATE_DIR || DEFAULT_STATE_DIR;
 }
