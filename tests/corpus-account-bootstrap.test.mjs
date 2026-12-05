@@ -76,10 +76,10 @@ test('dry-run: piano completo e checklist, nessuna chiamata di rete, nessun PAT'
   assert.equal(result.status, EXIT.OK, result.stdout + result.stderr);
   const out = result.stdout;
   assert.match(out, /PIANO \(dry-run/);
-  for (const name of ['frontaliere-articles', 'frontaliere-articolifrontaliere-it', 'frontaliere-articolisvizzera-fr', 'frontaliere-reddit-devvit', 'frontaliere-actions-parity', 'frontaliere-editorial-pages-staging']) {
+  for (const name of ['frontaliere-articles', 'frontaliere-articolifrontaliere-it', 'frontaliere-articolisvizzera-fr', 'frontaliere-actions-parity', 'frontaliere-editorial-pages-staging']) {
     assert.match(out, new RegExp(`^${name}$`, 'm'));
   }
-  assert.match(out, /crea new-owner\/frontaliere-reddit-devvit \(privato\)/);
+  assert.match(out, /crea new-owner\/frontaliere-articles \(pubblico\)/);
   assert.match(out, /2 branch \+ 1 tag \(1 ref/);
   assert.match(out, /Pages: workflow da main\//);
   assert.match(out, /Pages: legacy da main\//);
@@ -118,10 +118,9 @@ test('apply: ricrea tutto, senza refs/pull, Actions spento, nessun segreto in ou
   assert.equal(result.status, EXIT.OK, result.stdout + result.stderr);
   const s = state(world);
   const repos = Object.keys(s.repos).filter((name) => name.startsWith(`${NEW_OWNER}/`));
-  assert.equal(repos.length, 12);
-  assert.equal(s.repos[`${NEW_OWNER}/frontaliere-reddit-devvit`].private, true);
+  assert.equal(repos.length, 11);
   assert.equal(s.repos[`${NEW_OWNER}/frontaliere-articles`].private, false);
-  for (const name of ['frontaliere-articles', 'frontaliere-articolisvizzera-de', 'frontaliere-reddit-devvit']) {
+  for (const name of ['frontaliere-articles', 'frontaliere-articolisvizzera-de']) {
     const bare = join(world.remotes, NEW_OWNER, `${name}.git`);
     const refs = world.git(world.dir, '-C', bare, 'for-each-ref', '--format=%(refname)').split('\n');
     assert.deepEqual(refs.sort(), ['refs/heads/feature/x', 'refs/heads/main', 'refs/tags/v1'], name);

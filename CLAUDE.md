@@ -26,10 +26,9 @@ solo la sezione pertinente quando una regola qui sotto non basta.
 |---|---|---|
 | `frontaliere-si-o-no/` | `valerielinc-ops/frontaliere-si-o-no` | Sito, SPA e sorgente del package articoli/engine. |
 | `frontaliere-articles/` | `consolatoliechtenstein-art/frontaliere-articles` | Mirror pubblicatore del corpus e dell'API dati. |
-| `frontaliere-reddit-devvit/` | `consolatoliechtenstein-art/frontaliere-reddit-devvit` | App Devvit indipendente per pubblicare i nuovi articoli su Reddit. |
 | `frontaliere-operator/` | `valerielinc-ops/frontaliere-operator` | Repository operativo privato. |
 
-Corpus e Devvit stanno sull'account `consolatoliechtenstein-art` (l'account
+Il corpus sta sull'account `consolatoliechtenstein-art` (l'account
 `nanakokyobashi-rgb` e' sospeso dal 2026-11-29 e dismesso: il nome compare solo
 in riferimenti storici). L'identita' del corpus vive in un solo punto,
 `config/corpus-identity.json` (stesso schema di

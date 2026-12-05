@@ -66,7 +66,7 @@ export function deployKeySecretName(repoName) {
 
 /**
  * Inventario dei repo dell'account. `access` e' il livello che l'identita'
- * default (valerielinc-ops) deve avere: il corpus e il Devvit li scrive, gli
+ * default (valerielinc-ops) deve avere: il corpus lo scrive, gli
  * shard li legge (la scrittura passa dalla deploy key del sito).
  */
 export function inventory({ owner, corpusRepo = 'frontaliere-articles' }) {
@@ -82,7 +82,6 @@ export function inventory({ owner, corpusRepo = 'frontaliere-articles' }) {
     }
   }
   repos.push(
-    { name: 'frontaliere-reddit-devvit', kind: 'devvit', owner, private: true, access: 'push' },
     { name: 'frontaliere-actions-parity', kind: 'support', owner, private: false, access: 'push' },
     { name: 'frontaliere-editorial-pages-staging', kind: 'support', owner, private: false, access: 'push' },
   );

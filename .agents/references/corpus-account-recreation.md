@@ -10,7 +10,7 @@ Il kit sono due comandi e un mirror giornaliero:
 
 | Pezzo | Cosa fa |
 |---|---|
-| `bin/corpus-account-backup` | mirror bare completo di 12 repo + esportazione giornaliera delle impostazioni (launch agent alle 04:10) |
+| `bin/corpus-account-backup` | mirror bare completo di 11 repo + esportazione giornaliera delle impostazioni (launch agent alle 04:10) |
 | `bin/corpus-account-bootstrap` | dal mirror e dall'esportazione ricrea i repo su un owner nuovo; dry-run di default, idempotente |
 | questo file | ordine, tempi, chi fa cosa, verifica |
 
@@ -32,10 +32,9 @@ bin/corpus-account-backup run --dry-run  # il piano senza toccare nulla
   `.../settings/<YYYYMMDD>/<repo>.json`; si conservano le ultime 14
   esportazioni. Ogni giro scrive anche `_summary.json` (durata, branch, tag,
   byte per repo).
-* Repo coperti (12): `frontaliere-articles`, gli 8 shard
+* Repo coperti (11): `frontaliere-articles`, gli 8 shard
   `frontaliere-articolifrontaliere-{it,en,de,fr}` e
-  `frontaliere-articolisvizzera-{it,en,de,fr}`, `frontaliere-reddit-devvit`
-  (privato: si legge con l'helper credenziali di `gh`),
+  `frontaliere-articolisvizzera-{it,en,de,fr}`,
   `frontaliere-actions-parity`, `frontaliere-editorial-pages-staging`. Gli
   shard uri/vaud/vallese stanno su `valerielinc-ops` e non sono coperti.
 * Il mirror include anche `refs/pull/*` (e' una copia completa); e' il
@@ -104,7 +103,7 @@ bin/corpus-account-bootstrap --owner nuovo-owner --apply
   creato, `git push` di branch e tag dal mirror a lotti da 100 ref (prima
   `main`, mai `--force`, mai `refs/pull/*`), imposta default branch `main` e le
   impostazioni, Pages come nell'esportazione, variabili, label, webhook,
-  ruleset, invito a `valerielinc-ops` (write su corpus, devvit e repo di
+  ruleset, invito a `valerielinc-ops` (write su corpus e repo di
   supporto; read sugli shard) con accettazione dall'identita' default,
   chiavi di deploy sugli shard, elenco dei secret mancanti con la loro
   sorgente.

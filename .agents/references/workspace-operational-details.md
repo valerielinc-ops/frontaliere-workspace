@@ -75,14 +75,14 @@ I percorsi di questo documento sono relativi alla root, quindi
 | `frontaliere-si-o-no/` | `valerielinc-ops/frontaliere-si-o-no` | Il sito + la SPA (stack e conteggi in `package.json`/`.github/workflows`). |
 | `frontaliere-articles/` | `consolatoliechtenstein-art/frontaliere-articles` | Copia mirrorata del corpus + engine, che pubblica la superficie dati. Vedi la sezione sotto: e' un mirror, non l'originale. |
 
-C'e' anche un terzo repo, piu' piccolo e indipendente dal ciclo sopra:
-`frontaliere-reddit-devvit/` (`consolatoliechtenstein-art/frontaliere-reddit-devvit`, privato,
-push aggiunto il 2026-08-25) — l'app Devvit che posta i nuovi articoli del blog su
-r/frontaliere, sostituendo il poster API-key bloccato dalla review Data Access
-Request di Reddit. Nessun `.git` prima di quella data: era lavoro locale non
-backuppato, spinto su un repo proprio perche' non c'e' motivo di tenerlo a rischio
-di sparire con la macchina. `devvit upload` resta fermo su una reCAPTCHA
-manuale allo step di registrazione app — non automatizzabile da qui.
+2026-12-05: Devvit abbandonato per decisione del proprietario (dominio
+`cdn.frontaliereticino.ch` rifiutato da Reddit, nessun dominio della allowlist
+globale adatto); repo `consolatoliechtenstein-art/frontaliere-reddit-devvit`
+cancellato, mirror in
+`~/.local/share/frontaliere/corpus-account-mirror/frontaliere-reddit-devvit.git`
+(main 730eb8f e branch `feat/scheduler-health`, impostazioni in
+`settings/20261205/`); ripristinabile da GitHub entro 90 giorni o dal mirror.
+La cartella locale `frontaliere-reddit-devvit/` resta sul disco (gitignorata).
 
 Su **questa** macchina il clone del sito e' **completo**, non shallow: 94.023 commit
 di storia, `.git` da 15 GB (misurato il 2026-08-18). Questo cambia in meglio diverse
@@ -314,10 +314,10 @@ gh run list  --repo consolatoliechtenstein-art/frontaliere-articles --workflow=p
 
 ### Permessi sull'account del corpus e identita' dell'owner
 
-Corpus e Devvit sono passati dall'account `nanakokyobashi-rgb` (sospeso il
+Il corpus e' passato dall'account `nanakokyobashi-rgb` (sospeso il
 2026-11-29, `GITHUB_PAT_NANAKO` morto, dismesso il 2026-12-05) a
 `consolatoliechtenstein-art`. Diritti di `valerielinc-ops` misurati il
-2026-12-05: **push** su `frontaliere-articles` e `frontaliere-reddit-devvit`,
+2026-12-05: **push** su `frontaliere-articles`,
 sola **lettura** sugli 8 shard articoli (il sito ci scrive con le deploy key e
 col PAT dell'owner). Gli shard uri/vaud/vallese restano su `valerielinc-ops`.
 
