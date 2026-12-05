@@ -1284,3 +1284,8 @@ Con il Mac sollevato e aperto (2026-10-02) `CPU_Speed_Limit` e' tornato a 100
 
 Procedura spostata nella skill `add-repo-workspace` (`.claude/skills/add-repo-workspace/SKILL.md`),
 invocata su richiesta invece di restare sempre in contesto.
+
+## Ricreare l'account del corpus
+
+Backup giornaliero (`bin/corpus-account-backup`) e ricreazione su un owner nuovo
+(`bin/corpus-account-bootstrap`): runbook in `.agents/references/corpus-account-recreation.md`.
