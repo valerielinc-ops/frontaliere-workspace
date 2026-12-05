@@ -253,7 +253,8 @@ export async function checkCoordinatorHealth(identity) {
         code: 'event_state_loading',
         message: `${normalized}: event broker state is still loading in its worker`,
       });
-    } else if (eventState.webhookSecretConfigured !== true) {
+    } else if (Object.hasOwn(WEBHOOK_PORTS, normalized) && eventState.webhookSecretConfigured !== true) {
+      // Only identities with a webhook receiver need the secret.
       alerts.push({ code: 'webhook_secret_unconfigured', message: `${normalized}: webhook secret is not configured` });
     }
     const eventSummary = eventState;
