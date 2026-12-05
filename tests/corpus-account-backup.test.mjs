@@ -28,12 +28,12 @@ function today() {
   return new Date().toISOString().slice(0, 10).replaceAll('-', '');
 }
 
-test('l\'inventario ha 12 repo con shard in sola lettura e devvit privato', () => {
+test('l\'inventario ha 11 repo con shard in sola lettura', () => {
   const repos = inventory({ owner: 'x' });
-  assert.equal(repos.length, 12);
+  assert.equal(repos.length, 11);
   assert.equal(repos.filter((repo) => repo.kind === 'shard').length, 8);
   assert.ok(repos.filter((repo) => repo.kind === 'shard').every((repo) => repo.access === 'pull'));
-  assert.deepEqual(repos.filter((repo) => repo.private).map((repo) => repo.name), ['frontaliere-reddit-devvit']);
+  assert.ok(!repos.some((repo) => repo.name === 'frontaliere-reddit-devvit'));
   assert.equal(deployKeySecretName('frontaliere-articolisvizzera-de'), 'SHARD_ARTICOLISVIZZERA_DE_DEPLOY_KEY');
   assert.equal(deployKeySecretName('frontaliere-articles'), null);
 });
@@ -56,7 +56,7 @@ test('primo giro: mirror completi (anche refs/pull), impostazioni senza segreti,
     assert.ok(refs.includes('refs/pull/1/head'), 'il mirror e\' completo, pull inclusi');
   }
   const settingsDir = join(world.mirrorRoot, 'settings', today());
-  assert.equal(readdirSync(settingsDir).filter((name) => name.endsWith('.json') && !name.startsWith('_')).length, 12);
+  assert.equal(readdirSync(settingsDir).filter((name) => name.endsWith('.json') && !name.startsWith('_')).length, 11);
   const corpus = JSON.parse(readFileSync(join(settingsDir, 'frontaliere-articles.json'), 'utf8'));
   assert.equal(corpus.repository.default_branch, 'codex-branch');
   assert.equal(corpus.pages.build_type, 'workflow');
@@ -80,13 +80,14 @@ test('primo giro: mirror completi (anche refs/pull), impostazioni senza segreti,
   assert.ok(summary.repos['frontaliere-articles'].mirror.bytes > 0);
 });
 
-test('il repo privato non fallisce per i ruleset a pagamento', () => {
+test('il mirror di un repo uscito dall\'inventario non viene toccato dal backup', () => {
   const world = newWorld();
-  const result = backup(world, ['--only', 'frontaliere-reddit-devvit']);
+  const orphan = join(world.mirrorRoot, 'frontaliere-reddit-devvit.git');
+  mkdirSync(orphan, { recursive: true });
+  writeFileSync(join(orphan, 'HEAD'), 'ref: refs/heads/main\n');
+  const result = backup(world, ['--only', 'frontaliere-articles']);
   assert.equal(result.status, EXIT.OK, result.stdout + result.stderr);
-  const devvit = JSON.parse(readFileSync(join(world.mirrorRoot, 'settings', today(), 'frontaliere-reddit-devvit.json'), 'utf8'));
-  assert.deepEqual(devvit.rulesets, []);
-  assert.equal(devvit.errors.length, 0);
+  assert.equal(readFileSync(join(orphan, 'HEAD'), 'utf8'), 'ref: refs/heads/main\n');
 });
 
 test('secondo giro: aggiorna con --prune (branch nuovo si, branch cancellato no)', () => {

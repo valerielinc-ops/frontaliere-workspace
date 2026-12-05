@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { GitHubCoordinator } from '../bin/github-coordinator.mjs';
 import { GitHubEventBroker } from '../bin/github-event-broker.mjs';
 import { normalizeIdentity } from '../bin/github-coordinator-client.mjs';
-import { CORPUS_FULL_NAME, CORPUS_OWNER, DEVVIT_FULL_NAME } from '../bin/corpus-identity.mjs';
+import { CORPUS_FULL_NAME, CORPUS_OWNER } from '../bin/corpus-identity.mjs';
 import {
   assertEventIdentity,
   loadEventRouting,
@@ -16,7 +16,7 @@ import {
 
 const SITE_REPO = 'valerielinc-ops/frontaliere-si-o-no';
 const CORPUS_REPO = CORPUS_FULL_NAME;
-const SCHEDULER_REPO = DEVVIT_FULL_NAME;
+const SCHEDULER_REPO = `${CORPUS_OWNER}/frontaliere-actions-parity`;
 // Coordinator of the corpus owner: it has a socket but no event routes.
 const CORPUS_OWNER_IDENTITY = CORPUS_OWNER;
 const CORPUS_PARITY_REPO = `${CORPUS_OWNER}/frontaliere-actions-parity`;

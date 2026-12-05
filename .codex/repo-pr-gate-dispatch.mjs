@@ -18,14 +18,13 @@ import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { shellExecutableText } from '../bin/shell-command-scanner.mjs';
-import { CORPUS_FULL_NAME, CORPUS_REPO, DEVVIT_FULL_NAME, DEVVIT_REPO } from '../bin/corpus-identity.mjs';
+import { CORPUS_FULL_NAME, CORPUS_REPO } from '../bin/corpus-identity.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 const KNOWN_REPOSITORIES = new Map([
   ['valerielinc-ops/frontaliere-si-o-no', 'frontaliere-si-o-no'],
   [CORPUS_FULL_NAME, CORPUS_REPO],
-  [DEVVIT_FULL_NAME, DEVVIT_REPO],
 ]);
 
 const REPO_FLAG_RE = /(?:^|\s)(?:--repo|-R)(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/g;
