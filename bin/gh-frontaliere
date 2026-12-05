@@ -18,6 +18,7 @@ import {
   listenForEvent,
   reconcileEvents,
   sendRequest,
+  stdinNotForwardedViolation,
   subscribeToEvents,
   unsubscribeFromEvents,
   confirmWorkflowEnable,
@@ -576,6 +577,11 @@ try {
   } else {
     if (args.includes('--watch')) {
       throw new Error('--watch è vietato; usa un solo osservatore condiviso.');
+    }
+    const stdinViolation = stdinNotForwardedViolation(args);
+    if (stdinViolation) {
+      process.stderr.write(`github-coordinator: ${stdinViolation}\n`);
+      process.exit(2);
     }
     const response = await sendRequest({ type: 'exec', args, cwd: process.cwd() }, { identity });
     printResponse(response);

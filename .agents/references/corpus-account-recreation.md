@@ -237,7 +237,9 @@ sorgente.
   (Install, solo i repo del corpus). Poi dalla pagina dell'App si genera una
   chiave privata (file `.pem`) e:
   `gh secret set APP_ID --repo <owner>/frontaliere-articles --body 4131376`,
-  `gh secret set APP_PRIVATE_KEY --repo <owner>/frontaliere-articles < chiave.pem`.
+  `gh secret set APP_PRIVATE_KEY --repo <owner>/frontaliere-articles --body-file <percorso assoluto di chiave.pem, 0600>`.
+  Non usare `< file`: il coordinatore non inoltra lo stdin e il secret resta
+  vuoto; verifica nel log della prima run che la variabile compaia come `***`.
   Il `.pem` si cancella subito dopo l'uso (`rm -P`) e non entra mai in un
   repo o in chat. Verifica (solo nomi):
   `gh api repos/<owner>/frontaliere-articles/actions/secrets --jq '.secrets[].name'`
@@ -252,7 +254,7 @@ sorgente.
   l'account vecchio e' sospeso: serve una coppia nuova per shard
   (`ssh-keygen -t ed25519 -N '' -f <tmp>/k`, pubblica con
   `gh api -X POST repos/<owner>/<shard>/keys -f title=... -f key=... -F read_only=false`,
-  privata con `gh secret set SHARD_..._DEPLOY_KEY --repo valerielinc-ops/frontaliere-si-o-no < <tmp>/k`,
+  privata con `gh secret set SHARD_..._DEPLOY_KEY --repo valerielinc-ops/frontaliere-si-o-no --body-file <tmp assoluto>/k` (0600; non `< file`: il coordinatore non inoltra lo stdin e il secret resta vuoto, verifica nel log della prima run che compaia `***`),
   poi cancellare la coppia). All'esportazione del 2026-12-05 gli shard di
   `consolatoliechtenstein-art` non hanno chiavi (il sito scrive con il PAT dell'owner via
   HTTPS): se ne compaiono, il bootstrap registra la parte pubblica
