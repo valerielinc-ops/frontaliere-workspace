@@ -287,3 +287,51 @@ test('checklist: owner e chiave compaiono nei comandi', () => {
   assert.ok(lists.wif.some((line) => line.includes('attribute.repository/nuovo-owner/frontaliere-articles')));
   assert.ok(lists.owner.some((line) => line.includes('CODEX_SECRET_WRITER_TOKEN_NUOVO_OWNER')));
 });
+
+test('apply: la policy Actions di pull_request_target si ricrea con l\'header di versione, una volta sola', () => {
+  const world = prepared();
+  assert.equal(bootstrap(world, ['--apply', '--only', 'frontaliere-articles']).status, EXIT.OK);
+  const corpus = state(world).repos[`${NEW_OWNER}/frontaliere-articles`];
+  assert.equal(corpus.policies.length, 1);
+  assert.equal(corpus.policies[0].name, 'allow-pull_request_target-automerge-retry');
+  assert.equal(corpus.policies[0].enforcement, 'active');
+  assert.deepEqual(corpus.policies[0].rules[0].parameters.allowed_events, ['pull_request_target']);
+  const posts = calls(world).filter((call) => call.method === 'POST' && call.path.endsWith('/actions/policies'));
+  assert.equal(posts.length, 1);
+  assert.equal(corpus.default_branch, 'main');
+});
+
+test('--enable-actions: segnala i workflow non registrati e spegne il daily brief, senza ripetere', () => {
+  const world = prepared();
+  assert.equal(bootstrap(world, ['--apply', '--only', 'frontaliere-articles']).status, EXIT.OK);
+  // GitHub registra i workflow dei file di main quando Actions e' acceso: qui due su tre (publish-api.yml no).
+  const seeded = state(world);
+  seeded.repos[`${NEW_OWNER}/frontaliere-articles`].workflows = [
+    { path: '.github/workflows/enable-native-automerge.yml', name: 'a', state: 'active' },
+    { path: '.github/workflows/generate-daily-brief.yml', name: 'b', state: 'active' },
+  ];
+  writeFileSync(world.statePath, JSON.stringify(seeded));
+  const first = bootstrap(world, ['--apply', '--only', 'frontaliere-articles', '--enable-actions']);
+  assert.equal(first.status, EXIT.OK, first.stdout + first.stderr);
+  assert.match(first.stdout, /workflow: skipped \(NON registrati 1\/3: publish-api\.yml/);
+  const corpus = state(world).repos[`${NEW_OWNER}/frontaliere-articles`];
+  assert.equal(corpus.workflows.find((workflow) => workflow.path.endsWith('generate-daily-brief.yml')).state, 'disabled_manually');
+  assert.equal(corpus.workflows.find((workflow) => workflow.path.endsWith('enable-native-automerge.yml')).state, 'active');
+  writeFileSync(world.logPath, '');
+  assert.equal(bootstrap(world, ['--apply', '--only', 'frontaliere-articles', '--enable-actions']).status, EXIT.OK);
+  assert.ok(!calls(world).some((call) => call.path.endsWith('/disable')), 'il daily brief non si spegne due volte');
+});
+
+test('senza --enable-actions il passo workflow aspetta', () => {
+  const world = prepared();
+  const result = bootstrap(world, ['--apply', '--only', 'frontaliere-articles']);
+  assert.match(result.stdout, /workflow: skipped:dopo --enable-actions/);
+});
+
+test('checklist: App, deploy key dello shard, webhook e riga dei workflow', () => {
+  const lists = checklist({ owner: 'nuovo-owner', patKey: 'K' });
+  const text = lists.owner.join('\n');
+  for (const needle of ['4131376', 'APP_ID', '.pem', 'SHARD_<SEZIONE>_<LINGUA>_DEPLOY_KEY', 'generate-daily-brief.yml', 'github-event-routing.json', 'CORPUS_PAGES_OWNER']) {
+    assert.ok(text.includes(needle), needle);
+  }
+});

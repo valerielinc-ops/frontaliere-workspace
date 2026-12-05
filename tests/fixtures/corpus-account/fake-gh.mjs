@@ -137,6 +137,29 @@ if (rest === 'actions/permissions/workflow') {
   if (method === 'GET') reply(200, repo.actions.workflow);
   if (method === 'PUT') { repo.actions.workflow = body; reply(204); }
 }
+if (rest === 'actions/policies') {
+  repo.policies ||= [];
+  if (method === 'GET') reply(200, list(repo.policies.map((policy) => ({ id: policy.id, name: policy.name, target: policy.target, enforcement: policy.enforcement })), 'policies'));
+  if (method === 'POST') {
+    if (!args.includes('X-GitHub-Api-Version: 2026-03-10')) reply(400, 'versione API mancante');
+    state.nextId += 1;
+    repo.policies.push({ id: state.nextId, ...body });
+    reply(201, { id: state.nextId });
+  }
+}
+if (sub[0] === 'actions' && sub[1] === 'policies' && sub[2] && method === 'GET') {
+  const policy = (repo.policies || []).find((item) => item.id === Number(sub[2]));
+  if (!policy) reply(404, 'Not Found');
+  reply(200, policy);
+}
+if (rest === 'actions/workflows' && method === 'GET') reply(200, list(repo.workflows || [], 'workflows'));
+match = /^actions\/workflows\/([^/]+)\/disable$/.exec(rest);
+if (match && method === 'PUT') {
+  const workflow = (repo.workflows || []).find((item) => item.path.endsWith(`/${match[1]}`));
+  if (!workflow) reply(404, 'Not Found');
+  workflow.state = 'disabled_manually';
+  reply(204);
+}
 if (rest === 'actions/variables') {
   if (method === 'GET') reply(200, list(repo.variables, 'variables'));
   if (method === 'POST') { repo.variables.push({ name: body.name, value: body.value }); reply(201); }

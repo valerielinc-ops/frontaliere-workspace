@@ -33,7 +33,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  DEFAULT_MIRROR_ROOT, EXIT, IDENTITY_FILE, WORKSPACE_ROOT, createGhClient, dateStamp,
+  ACTIONS_POLICY_HEADERS, DEFAULT_MIRROR_ROOT, EXIT, IDENTITY_FILE, WORKSPACE_ROOT, createGhClient, dateStamp,
   formatBytes, formatDuration, inventory, readIdentity, run, selectRepos,
 } from './corpus-account-lib.mjs';
 
@@ -217,6 +217,8 @@ export const SANITIZERS = {
   ruleset: (item) => pick(item, ['name', 'target', 'enforcement', 'conditions', 'rules', 'bypass_actors']),
   collaborator: (item) => ({ login: item.login, role_name: item.role_name, permissions: item.permissions }),
   deployKey: (item) => pick(item, ['title', 'read_only', 'key', 'verified', 'created_at']),
+  policy: (item) => pick(item, ['name', 'target', 'enforcement', 'conditions', 'rules']),
+  workflow: (item) => pick(item, ['path', 'name', 'state']),
 };
 
 /**
@@ -240,7 +242,7 @@ export function exportSettings({ repo, owner, publicClient, ownerClient, ownerSt
       errors.push({ section, status: null, message: 'identita owner non disponibile' });
       return null;
     }
-    const response = options.all ? ownerClient.getAll(path, options.key) : ownerClient.get(path);
+    const response = options.all ? ownerClient.getAll(path, options.key, { headers: options.headers }) : ownerClient.get(path, { headers: options.headers });
     if (!response.ok && (response.status === null || response.status === 429 || /rate limit/i.test(response.message))) {
       ownerState.failures += 1;
       if (ownerState.failures >= 3) ownerState.disabled = true;
@@ -273,6 +275,16 @@ export function exportSettings({ repo, owner, publicClient, ownerClient, ownerSt
   const hooksResponse = ownerGet('hooks', `${base}/hooks`, { all: true });
   const collaboratorsResponse = ownerGet('collaborators', `${base}/collaborators?affiliation=all`, { all: true });
   const keysResponse = ownerGet('deployKeys', `${base}/keys`, { all: true });
+  const workflowsResponse = ownerGet('workflows', `${base}/actions/workflows`, { all: true, key: 'workflows' });
+  // Policy Actions (2026-03-10): elenco, poi dettaglio (conditions e rules stanno solo nel dettaglio).
+  const policiesResponse = ownerGet('actions.policies', `${base}/actions/policies`, { all: true, key: 'policies', headers: ACTIONS_POLICY_HEADERS });
+  const policies = [];
+  if (policiesResponse && record('actions.policies', policiesResponse, { missingOk: true })) {
+    for (const summary of policiesResponse.data) {
+      const detail = ownerGet(`actions.policy:${summary.name}`, `${base}/actions/policies/${summary.id}`, { headers: ACTIONS_POLICY_HEADERS });
+      if (detail && record(`actions.policy:${summary.name}`, detail)) policies.push(SANITIZERS.policy(detail.data));
+    }
+  }
 
   const take = (section, response, mapper, options = {}) => {
     if (!response) return null;
@@ -290,7 +302,9 @@ export function exportSettings({ repo, owner, publicClient, ownerClient, ownerSt
     actions: {
       permissions: take('actions.permissions', permissionsResponse, SANITIZERS.actionsPermissions),
       workflowPermissions: take('actions.workflowPermissions', workflowPermissionsResponse, SANITIZERS.workflowPermissions),
+      policies: policiesResponse && policiesResponse.ok ? policies : null,
     },
+    workflows: take('workflows', workflowsResponse, (items) => items.map(SANITIZERS.workflow)),
     variables: take('variables', variablesResponse, (items) => items.map(SANITIZERS.variable)),
     secretNames: take('secrets', secretsResponse, (items) => items.map(SANITIZERS.secretName)),
     labels: labelsResponse.ok ? labelsResponse.data.map(SANITIZERS.label) : null,

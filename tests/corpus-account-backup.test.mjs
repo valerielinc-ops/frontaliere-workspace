@@ -62,6 +62,10 @@ test('primo giro: mirror completi (anche refs/pull), impostazioni senza segreti,
   assert.equal(corpus.pages.build_type, 'workflow');
   assert.deepEqual(corpus.variables.map((variable) => variable.name), ['CHAIN_ARMED', 'CANTON_DAILY_BUDGET_CAP']);
   assert.deepEqual(corpus.secretNames.map((secret) => secret.name), ['CODEX_AUTH_JSON', 'APP_ID', 'OTHER_SECRET']);
+  assert.equal(corpus.repository.default_branch, 'codex-branch');
+  assert.equal(corpus.actions.policies[0].name, 'allow-pull_request_target-automerge-retry');
+  assert.deepEqual(corpus.actions.policies[0].rules[0].parameters.allowed_events, ['pull_request_target']);
+  assert.deepEqual(corpus.workflows.map((workflow) => workflow.state), ['active', 'active']);
   assert.ok(corpus.labels.some((label) => label.name === 'sibling-debt'));
   assert.equal(corpus.hooks[0].url, 'https://gh-default.frontaliereticino.ch/github/webhook');
   assert.equal(corpus.rulesets[0].name, 'main-protect');

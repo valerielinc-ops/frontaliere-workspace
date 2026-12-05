@@ -11,6 +11,7 @@ export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..',
 export const FAKE_GH = join(dirname(fileURLToPath(import.meta.url)), 'fake-gh.mjs');
 export const OLD_OWNER = 'old-owner';
 export const NEW_OWNER = 'new-owner';
+export const WORKFLOW_FILES = ['enable-native-automerge.yml', 'generate-daily-brief.yml', 'publish-api.yml'];
 export const HOOK_SECRET_OLD = 'OLD_HOOK_SECRET_VALUE_123';
 
 function git(cwd, ...args) {
@@ -26,6 +27,8 @@ export function makeWorld({ owner = OLD_OWNER } = {}) {
   mkdirSync(work, { recursive: true });
   git(work, 'init', '-q', '-b', 'main');
   writeFileSync(join(work, 'a.txt'), 'uno\n');
+  mkdirSync(join(work, '.github', 'workflows'), { recursive: true });
+  for (const file of WORKFLOW_FILES) writeFileSync(join(work, '.github', 'workflows', file), 'name: x\n');
   git(work, 'add', '.');
   git(work, 'commit', '-q', '-m', 'uno');
   writeFileSync(join(work, 'a.txt'), 'due\n');
@@ -55,6 +58,9 @@ export function makeWorld({ owner = OLD_OWNER } = {}) {
       hooks: repo.kind === 'corpus' ? [{ id: 50 + index, active: true, events: ['pull_request'], config: { url: 'https://gh-default.frontaliereticino.ch/github/webhook', content_type: 'json', insecure_ssl: '0', secret: HOOK_SECRET_OLD } }] : [],
       rulesets: repo.kind === 'corpus' ? [{ id: 7, name: 'main-protect', target: 'branch', enforcement: 'active', conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } }, rules: [{ type: 'deletion' }], bypass_actors: [] }] : [],
       collaborators: { 'valerielinc-ops': repo.access === 'push' ? 'write' : 'read' },
+      policies: repo.kind === 'corpus' ? [{ id: 24008, name: 'allow-pull_request_target-automerge-retry', target: 'actions', enforcement: 'active', conditions: { workflow_path: { include: ['.github/workflows/enable-native-automerge.yml'], exclude: [] } }, rules: [{ type: 'restrict_action_events', parameters: { allowed_events: ['pull_request_target'] } }] }] : [],
+      // publish-api.yml volutamente non registrato: il bootstrap deve segnalarlo.
+      workflows: repo.kind === 'corpus' ? [{ path: '.github/workflows/enable-native-automerge.yml', name: 'a', state: 'active' }, { path: '.github/workflows/generate-daily-brief.yml', name: 'b', state: 'active' }] : [],
       keys: repo.kind === 'shard' ? [{ id: 900 + index, title: 'site deploy', key: `ssh-ed25519 AAAAKEY${index} comment`, read_only: false, verified: true, created_at: 'x' }] : [],
     };
   });

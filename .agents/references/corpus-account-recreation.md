@@ -10,7 +10,7 @@ Il kit sono due comandi e un mirror giornaliero:
 
 | Pezzo | Cosa fa |
 |---|---|
-| `bin/corpus-account-backup` | mirror bare completo di 11 repo + esportazione giornaliera delle impostazioni (launch agent alle 04:10) |
+| `bin/corpus-account-backup` | mirror bare completo di 11 repo (corpus, 8 shard, 2 di supporto) + esportazione giornaliera delle impostazioni (launch agent alle 04:10) |
 | `bin/corpus-account-bootstrap` | dal mirror e dall'esportazione ricrea i repo su un owner nuovo; dry-run di default, idempotente |
 | questo file | ordine, tempi, chi fa cosa, verifica |
 
@@ -41,9 +41,13 @@ bin/corpus-account-backup run --dry-run  # il piano senza toccare nulla
   bootstrap a escluderli dal push.
 * Esportazione: default branch, descrizione/topic/visibilita', metodi di
   merge, `allow_auto_merge`/`delete_branch_on_merge`, Pages, permessi Actions
-  e dei workflow, variabili (nome e valore), NOMI dei secret, label, webhook
+  e dei workflow, policy Actions (`actions.policies`, API `2026-03-10`:
+  conditions e rules), elenco dei workflow registrati con il loro stato
+  (`workflows`), variabili (nome e valore), NOMI dei secret, label, webhook
   (mai il secret), ruleset, collaboratori, chiavi di deploy (parte pubblica).
-  Nessun valore di secret viene mai letto.
+  Nessun valore di secret viene mai letto. Il repo Devvit non fa piu' parte del
+  kit (cancellato il 2026-12-05 per decisione del proprietario); il suo mirror
+  nella cartella e' un residuo storico e il bootstrap lo ignora.
 * Quota: 3 letture con l'identita' `default` e 8 con
   `bin/gh-frontaliere --identity <owner>` per repo, cioe' meno di 100 chiamate
   al giorno. La quota dell'owner e' quella della CI del corpus.
@@ -71,11 +75,11 @@ Tempi stimati per un account di dimensioni attuali (1,4 GiB, 458 branch).
 | 2 | proprietario | Salvare il PAT in Remote Config, namespace `firebase-server`, chiave `GITHUB_PAT_<OWNER MAIUSCOLO, - → _>` (es. `GITHUB_PAT_CONSOLATOLIECHTENSTEIN_ART`). Mai in un file, mai in chat | 5 min |
 | 3 | agente | `bin/corpus-account-bootstrap --owner <nuovo>`: leggere il piano (dry-run), controllare mirror ed esportazione | 5 min |
 | 4 | agente (owner del terminale) | `bin/corpus-account-bootstrap --owner <nuovo> --apply` (vedi sotto) | 20-60 min, quasi tutto il push |
-| 5 | proprietario | Installare la GitHub App `frontaliere-automation` sul nuovo account; secret `APP_ID` e `APP_PRIVATE_KEY` sul corpus | 10 min |
+| 5 | proprietario | GitHub App `frontaliere-automation` e secret `APP_ID`/`APP_PRIVATE_KEY` (sezione 4a) | 10 min |
 | 6 | proprietario | Provider WIF GCP: aggiornare la condizione (comandi stampati dal bootstrap, sezione 2) | 10 min |
 | 7 | agente | PR di codice dalla checklist (sezione 3), in parallelo tra loro | 2-4 h con review |
-| 8 | proprietario/agente | `CODEX_AUTH_JSON`: sezione 4 | 15 min |
-| 9 | agente | Verifica (sezione 5), poi `--apply --enable-actions` | 30 min |
+| 8 | proprietario/agente | `CODEX_AUTH_JSON` (4b), deploy key degli shard (4c), webhook (4d) | 30 min |
+| 9 | agente | Verifica (sezione 5), poi `--apply --enable-actions`: policy, registrazione dei workflow, daily brief spento (sezione 1b) | 30 min |
 
 ### Il bootstrap
 
@@ -121,9 +125,44 @@ bin/corpus-account-bootstrap --owner nuovo-owner --apply
   passo alla fine): i cron del corpus partirebbero prima di PAT, App e
   secret, con la raffica di rossi e di issue che la registrazione a scaglioni
   del 2026 voleva evitare.
+* Il ramo predefinito e' `main` subito dopo il push (passo `impostazioni`),
+  sempre prima di accendere Actions: i workflow si registrano leggendo il
+  ramo predefinito, e con un ramo diverso (nel 2026 era
+  `codex-consolato-canton-editorial-registration`) ne restavano 7 non
+  registrati. Il valore esportato del ramo predefinito NON viene riusato.
+* Policy Actions: passo `policy-actions`, chi lo esegue e' il bootstrap. Dal
+  2026-12-02 GitHub blocca `pull_request_target` nei repo pubblici senza
+  policy, quindi `enable-native-automerge.yml` e
+  `retry-code-check-after-body-edit.yml` non partirebbero. Il bootstrap
+  ricrea le policy dell'esportazione (`actions.policies`) e, se manca, per il
+  corpus la policy di ripiego `allow-pull_request_target-automerge-retry`
+  (enforcement `active`, `conditions.workflow_path.include` = i due file,
+  regola `restrict_action_events` con `pull_request_target`,
+  `pull_request_review`, `workflow_run`, `workflow_call`; id 24008 sul corpus
+  del 2026-12-05). E' una `POST repos/<owner>/<repo>/actions/policies` con
+  `X-GitHub-Api-Version: 2026-03-10`, idempotente per nome. Prova a mano
+  (dal coordinatore del nuovo owner il body va in un file, non da stdin):
+  `gh api -X POST repos/<owner>/<repo>/actions/policies -H 'X-GitHub-Api-Version: 2026-03-10' --input policy.json`.
+  Verifica: `gh api -X GET repos/<owner>/<repo>/actions/policies -H 'X-GitHub-Api-Version: 2026-03-10'`
+  elenca il nome, `enforcement: active`.
 * Se un push rifiuta (storia divergente, scope `workflow` mancante al PAT), il
   passo fallisce con l'errore di git e il bootstrap prosegue sugli altri repo;
   si corregge la causa e si rilancia.
+
+### 1b. Dopo `--enable-actions` (esegue il bootstrap)
+
+* Passo `workflow`: confronta i file di `.github/workflows` di `main` del
+  mirror con `GET actions/workflows` e nomina quelli NON registrati (nel
+  2026-12-05 erano 7; la diagnosi e' in `piano/impl/WR1.md` della migrazione
+  quando presente). Rimedio: un nuovo push su `main` che tocca quei file li
+  registra; poi rilanciare. Verifica manuale:
+  `gh api -X GET 'repos/<owner>/frontaliere-articles/actions/workflows?per_page=100' --jq '.total_count'`
+  uguale al numero di file in `.github/workflows` (110 il 2026-12-05).
+* Poi spegne `generate-daily-brief.yml` (`gh workflow disable`, qui
+  `PUT .../actions/workflows/generate-daily-brief.yml/disable`): il daily brief
+  e' bloccato dal proprietario dal 2026-10-25. Non riattivarlo, e non cambiare
+  `ENABLE_DAILY_BRIEF`. Spegne anche gli altri workflow `disabled_manually`
+  dell'esportazione. Verifica: stato `disabled_manually` nell'elenco.
 
 ## 2. Provider WIF (solo proprietario)
 
@@ -147,7 +186,15 @@ gcloud iam service-accounts add-iam-policy-binding corpus-actions-ci@frontaliere
   --member='principalSet://iam.googleapis.com/projects/957502085858/locations/global/workloadIdentityPools/corpus-github-actions/attribute.repository/<nuovo>/frontaliere-articles'
 ```
 
-(stesso binding per `jobs-source-relay-ci@`). Se l'attributo mappato non e'
+(stesso binding per `jobs-source-relay-ci@`). Il service account
+`corpus-actions-ci@frontaliere-ticino.iam.gserviceaccount.com` ha i ruoli
+`projects/frontaliere-ticino/roles/operatorRemoteConfigReader` e
+`roles/datastore.user` (quest'ultimo concesso il 2026-12-05 per decisione del
+proprietario): sono sul service account, non sull'owner GitHub, e sopravvivono
+a una ricreazione; verificarli con
+`gcloud projects get-iam-policy frontaliere-ticino --flatten=bindings --filter='bindings.members:corpus-actions-ci@' --format='value(bindings.role)'`.
+Verifica finale della federazione: una run del corpus che legge Remote Config
+senza errori di federazione WIF. Se l'attributo mappato non e'
 `attribute.repository`, adattare il `--member`. Non rimuovere il vecchio owner
 finche' non e' provata una run con il nuovo.
 
@@ -158,10 +205,11 @@ Una riga ciascuna, nell'ordine in cui il bootstrap le stampa:
 - [ ] `config/corpus-identity.json` della root: `owner`, `fullName`, `pagesBase`, `articleShardOwner`, `patRemoteConfig.key`
 - [ ] `frontaliere-si-o-no/scripts/lib/corpus-identity.json` (stessi campi) e `section-shard-owners.json` per gli shard `articoli*`
 - [ ] `frontaliere-articles/scripts/lib/corpus-repository.mjs`: ripiego di `GITHUB_REPOSITORY`
-- [ ] `infra/cloudflare-worker/locale-router.js`: costante `CORPUS_PAGES_OWNER` (con i test del Worker, deploy-worker)
+- [ ] `infra/cloudflare-worker/locale-router.js`: costante `CORPUS_PAGES_OWNER` (con i test del Worker, deploy-worker; sessione SEO, test di parita' con il JSON del sito)
 - [ ] `frontaliere-si-o-no/functions/`: costanti col nome del repo corpus (es. `loopClockTable.js`) con il test di parita' sul JSON del sito
 - [ ] `frontaliere-operator/kernel/config/corpus-identity.mjs`
 - [ ] `frontaliere-si-o-no/.github/workflows/codex-auth-rotate.yml`: target di default e `CODEX_SECRET_WRITER_TOKEN_<OWNER>` negli step che li elencano
+- [ ] `config/github-event-routing.json` (root): route e identita' del nuovo owner per il webhook del corpus
 - [ ] coordinatore GitHub locale: identita' del nuovo owner (launchd `ch.frontaliere.github-coordinator-<owner>`), poi `bin/github-coordinator-release deploy`; remote dei checkout locali (`git remote set-url`) su entrambi i Mac
 
 Per le modifiche del sito, `bin/where-to-fix <percorso>` dice dove correggere i
@@ -183,17 +231,47 @@ sorgente.
   oppure, a mano, il dispatch del workflow con `force=true` e `targets`
   = `valerielinc-ops/frontaliere-si-o-no <nuovo>/frontaliere-articles`. Non si
   legge ne' si copia il valore.
-* `APP_ID`, `APP_PRIVATE_KEY`: installazione dell'App `frontaliere-automation`
-  sul nuovo account (passo 5).
-* Chiavi di deploy degli shard: all'esportazione del 2026-12-05 gli shard di
-  `consolatoliechtenstein-art` non ne hanno (il sito scrive con il PAT dell'owner via
-  HTTPS), quindi il passo e' vuoto; se in futuro ne compaiono, il bootstrap registra la parte pubblica
+* **4a. `APP_ID`, `APP_PRIVATE_KEY`** (proprietario). L'App
+  `frontaliere-automation` (id 4131376, owner `valerielinc-ops`, pubblica) si
+  installa sul nuovo account da `github.com/apps/frontaliere-automation`
+  (Install, solo i repo del corpus). Poi dalla pagina dell'App si genera una
+  chiave privata (file `.pem`) e:
+  `gh secret set APP_ID --repo <owner>/frontaliere-articles --body 4131376`,
+  `gh secret set APP_PRIVATE_KEY --repo <owner>/frontaliere-articles < chiave.pem`.
+  Il `.pem` si cancella subito dopo l'uso (`rm -P`) e non entra mai in un
+  repo o in chat. Verifica (solo nomi):
+  `gh api repos/<owner>/frontaliere-articles/actions/secrets --jq '.secrets[].name'`
+  elenca `APP_ID` e `APP_PRIVATE_KEY`; poi una run che usa l'App (per
+  esempio `enable-native-automerge.yml` su una PR) non da' errori di token.
+* **4b. `CODEX_AUTH_JSON`**: vedi sopra.
+* **4c. Chiavi di deploy degli shard** (8 repo `frontaliere-articoli{frontaliere,svizzera}-{it,en,de,fr}`;
+  proprietario o agente con il PAT dell'owner). La parte privata e' il secret
+  del sito `SHARD_<SEZIONE>_<LINGUA>_DEPLOY_KEY`
+  (es. `SHARD_ARTICOLISVIZZERA_IT_DEPLOY_KEY`). GitHub rifiuta la stessa
+  chiave pubblica su piu' repo (422 «key is already in use»), anche se
+  l'account vecchio e' sospeso: serve una coppia nuova per shard
+  (`ssh-keygen -t ed25519 -N '' -f <tmp>/k`, pubblica con
+  `gh api -X POST repos/<owner>/<shard>/keys -f title=... -f key=... -F read_only=false`,
+  privata con `gh secret set SHARD_..._DEPLOY_KEY --repo valerielinc-ops/frontaliere-si-o-no < <tmp>/k`,
+  poi cancellare la coppia). All'esportazione del 2026-12-05 gli shard di
+  `consolatoliechtenstein-art` non hanno chiavi (il sito scrive con il PAT dell'owner via
+  HTTPS): se ne compaiono, il bootstrap registra la parte pubblica
   esportata, cosi' i secret `SHARD_<SEZIONE>_<LINGUA>_DEPLOY_KEY` del sito (la
   parte privata) continuano a funzionare. GitHub accetta una chiave pubblica
   su un solo repo: se l'account vecchio esiste ancora (sospeso) risponde
   422 «key is already in use»; in quel caso generare una coppia nuova per
   shard (`ssh-keygen -t ed25519`), aggiungere la pubblica al repo, aggiornare il
   secret del sito con `gh secret set --repo valerielinc-ops/frontaliere-si-o-no`.
+  Verifica: `gh api repos/<owner>/<shard>/keys --jq '.[].title'` per ogni
+  shard e un push di prova dello shard dal workflow del sito.
+* **4d. Webhook del corpus** (lo crea il bootstrap, passo `webhook`, se
+  `FRONTALIERE_GH_WEBHOOK_SECRET` e' nell'ambiente: `source bin/rc-env.sh`).
+  Punta a `https://gh-default.frontaliereticino.ch/github/webhook`, stesso
+  secret ed eventi del sito. Resta a mano: aggiungere l'identita' e le route
+  del nuovo owner in `config/github-event-routing.json` (root) e
+  `bin/github-coordinator-release deploy`. Verifica: consegne 2xx in
+  `gh api repos/<owner>/frontaliere-articles/hooks/<id>/deliveries --jq '.[0].status_code'`
+  e `webhookEvents` > 0 in `bin/gh-frontaliere status`.
 * Qualsiasi altro secret: nessuna sorgente nota, il valore non e' mai stato
   esportato; va reinserito dal proprietario dalla sua fonte originale.
 

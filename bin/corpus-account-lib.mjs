@@ -42,6 +42,25 @@ export const WIF_SERVICE_ACCOUNTS = Object.freeze([
 ]);
 export const RC_PROJECT = 'frontaliere-ticino';
 
+// Policy Actions (dal 2026-12-02 GitHub blocca `pull_request_target` nei repo
+// pubblici senza policy). Stato del corpus al 2026-12-05: policy id 24008.
+export const ACTIONS_POLICY_HEADERS = Object.freeze({ 'X-GitHub-Api-Version': '2026-03-10' });
+export const PULL_REQUEST_TARGET_POLICY = Object.freeze({
+  name: 'allow-pull_request_target-automerge-retry',
+  target: 'actions',
+  enforcement: 'active',
+  conditions: { workflow_path: { include: [
+    '.github/workflows/enable-native-automerge.yml',
+    '.github/workflows/retry-code-check-after-body-edit.yml',
+  ], exclude: [] } },
+  rules: [{ type: 'restrict_action_events', parameters: { allowed_events: [
+    'pull_request_target', 'pull_request_review', 'workflow_run', 'workflow_call',
+  ] } }],
+});
+// Workflow del corpus da lasciare spenti dopo la ricreazione: il daily brief e'
+// bloccato dal proprietario dal 2026-10-25.
+export const BLOCKED_WORKFLOWS = Object.freeze(['generate-daily-brief.yml']);
+
 const SHARD_SECTIONS = ['articolifrontaliere', 'articolisvizzera'];
 const SHARD_LOCALES = ['it', 'en', 'de', 'fr'];
 
@@ -155,8 +174,9 @@ function parseJsonObject(text) {
  * `gh` reale con GH_TOKEN). Restituisce sempre `{ ok, status, data, message }`.
  */
 export function createGhClient({ bin, prefixArgs = [], env = {}, redact = (text) => text, runner = run }) {
-  function api(method, path, { body } = {}) {
+  function api(method, path, { body, headers } = {}) {
     const args = [...prefixArgs, 'api', '-X', method, path];
+    for (const [name, value] of Object.entries(headers || {})) args.push('-H', `${name}: ${value}`);
     if (body !== undefined) args.push('--input', '-');
     const result = runner(bin, args, {
       env,
@@ -180,13 +200,13 @@ export function createGhClient({ bin, prefixArgs = [], env = {}, redact = (text)
   }
   return {
     api,
-    get: (path) => api('GET', path),
+    get: (path, options = {}) => api('GET', path, options),
     /** Pagina `?per_page=100&page=N` finche' una pagina non e' corta. `key`: campo-array dell'oggetto di risposta. */
-    getAll(path, key = null) {
+    getAll(path, key = null, options = {}) {
       const items = [];
       for (let page = 1; page <= 50; page += 1) {
         const separator = path.includes('?') ? '&' : '?';
-        const response = api('GET', `${path}${separator}per_page=100&page=${page}`);
+        const response = api('GET', `${path}${separator}per_page=100&page=${page}`, options);
         if (!response.ok) return { ...response, data: items.length ? items : null };
         const batch = key ? response.data?.[key] : response.data;
         if (!Array.isArray(batch)) return { ok: false, status: response.status, data: null, message: 'risposta non e un array' };

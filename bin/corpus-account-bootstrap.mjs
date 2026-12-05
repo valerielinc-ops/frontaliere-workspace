@@ -27,7 +27,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  DEFAULT_ACCESS_LOGIN, DEFAULT_MIRROR_ROOT, DEFAULT_WEBHOOK_EVENTS, DEFAULT_WEBHOOK_URL, EXIT, IDENTITY_FILE,
+  ACTIONS_POLICY_HEADERS, BLOCKED_WORKFLOWS, PULL_REQUEST_TARGET_POLICY, DEFAULT_ACCESS_LOGIN, DEFAULT_MIRROR_ROOT, DEFAULT_WEBHOOK_EVENTS, DEFAULT_WEBHOOK_URL, EXIT, IDENTITY_FILE,
   RC_PROJECT, SITE_REPOSITORY, WIF_POOL, WIF_SERVICE_ACCOUNTS, createGhClient, envKeyForOwner,
   inventory, latestSettingsDir, loadRemoteConfigServerValue, readIdentity, readSettings, redactor, resolveRealGh,
   run, selectRepos, sshKeyMaterial,
@@ -150,6 +150,14 @@ export function desiredState({ repo, settings, options }) {
       permissions: exported.actions?.permissions || { enabled: true, allowed_actions: 'all' },
       workflowPermissions: exported.actions?.workflowPermissions || null,
     },
+    // Policy Actions: l'esportazione se c'e'; per il corpus, ripiego sulla policy di pull_request_target.
+    policies: Array.isArray(exported.actions?.policies) && exported.actions.policies.length
+      ? exported.actions.policies
+      : (repo.kind === 'corpus' ? [PULL_REQUEST_TARGET_POLICY] : []),
+    // Workflow da spegnere dopo la registrazione (daily brief bloccato dal proprietario + quelli spenti a mano nell'esportazione).
+    disabledWorkflows: repo.kind === 'corpus'
+      ? [...new Set([...BLOCKED_WORKFLOWS, ...(exported.workflows || []).filter((workflow) => workflow.state === 'disabled_manually').map((workflow) => String(workflow.path).split('/').pop())])]
+      : [],
     variables: exported.variables || [],
     labels: exported.labels || [],
     hooks,
@@ -193,6 +201,7 @@ export function planLines({ repo, desired, mirror, owner, options }) {
   if (desired.pages) {
     lines.push(`Pages: ${desired.pages.build_type}${desired.pages.source ? ` da ${desired.pages.source.branch}${desired.pages.source.path}` : ''}${desired.pages.cname ? `, cname ${desired.pages.cname}` : ''}${desired.pages.https_enforced ? ', https obbligatorio' : ''}`);
   }
+  for (const policy of desired.policies) lines.push(`policy Actions "${policy.name}" (${policy.enforcement}) per ${(policy.conditions?.workflow_path?.include || []).map((path) => path.split('/').pop()).join(', ') || 'tutti i workflow'}: creata se manca (POST actions/policies, X-GitHub-Api-Version ${ACTIONS_POLICY_HEADERS['X-GitHub-Api-Version']})`);
   if (desired.variables.length) lines.push(`variabili (${desired.variables.length}): ${desired.variables.map((variable) => variable.name).join(', ')}`);
   if (desired.labels.length) lines.push(`label (${desired.labels.length})`);
   for (const hook of desired.hooks) lines.push(`webhook ${hook.url} [${hook.events.join(', ')}], secret da FRONTALIERE_GH_WEBHOOK_SECRET`);
@@ -200,6 +209,7 @@ export function planLines({ repo, desired, mirror, owner, options }) {
   lines.push(`invito a ${options.accessLogin} (${desired.access === 'push' ? 'write' : 'read'}) e accettazione con l'identita' default`);
   if (desired.deployKeys.length) lines.push(`chiavi di deploy (${desired.deployKeys.length}): ${desired.deployKeys.map((key) => `${key.title}${key.read_only ? ' (ro)' : ''}`).join(', ')}`);
   for (const name of desired.secretNames) lines.push(`secret ${name}: ${KNOWN_SECRET_SOURCES[name] || 'nessuna sorgente nota: da reinserire a mano (il valore non e\' mai stato esportato)'}`);
+  if (desired.disabledWorkflows.length) lines.push(`workflow: con --enable-actions verifica che ogni file di .github/workflows di main sia registrato e spegne ${desired.disabledWorkflows.join(', ')}`);
   if (options.enableActions) lines.push(`Actions: ${desired.actions.permissions.enabled === false ? 'spento' : 'acceso'} (${desired.actions.permissions.allowed_actions || 'all'}) come nell'esportazione`);
   return lines;
 }
@@ -220,12 +230,14 @@ export function checklist({ owner, patKey, corpusRepo = 'frontaliere-articles' }
     owner: [
       `creare l'account GitHub ${owner} e il PAT classico senza scadenza (scope repo, workflow, admin:repo_hook, delete_repo)`,
       `salvare il PAT in Remote Config, namespace firebase-server, chiave ${patKey} (mai in un file o nella chat)`,
-      `installare la GitHub App frontaliere-automation su ${owner} e impostare i secret APP_ID e APP_PRIVATE_KEY su ${owner}/${corpusRepo}`,
+      `GitHub App frontaliere-automation (id 4131376, owner valerielinc-ops, pubblica): installarla su ${owner} (github.com/apps/frontaliere-automation, "Install" sull'account, solo i repo del corpus); poi dalla pagina dell'App generare una chiave privata e impostare i secret APP_ID (4131376) e APP_PRIVATE_KEY su ${owner}/${corpusRepo} (\`gh secret set APP_PRIVATE_KEY --repo ${owner}/${corpusRepo} < chiave.pem\`), poi cancellare il file .pem. Verifica: \`gh api repos/${owner}/${corpusRepo}/actions/secrets --jq '.secrets[].name'\` elenca APP_ID e APP_PRIVATE_KEY`,
+      `chiavi di deploy degli shard (8 repo frontaliere-articoli{frontaliere,svizzera}-{it,en,de,fr}): il secret del sito SHARD_<SEZIONE>_<LINGUA>_DEPLOY_KEY e' la parte privata; GitHub accetta la stessa chiave pubblica su un solo repo (422 "key is already in use"), quindi su un account nuovo si genera una coppia per shard (ssh-keygen -t ed25519), si aggiunge la pubblica allo shard e si aggiorna il secret con \`gh secret set\` su ${SITE_REPOSITORY}; verifica: \`gh api repos/${owner}/<shard>/keys\` ha la chiave e un push di prova dello shard riesce`,
+      `Worker Cloudflare: CORPUS_PAGES_OWNER = ${owner} (sessione SEO, con i test di parita'); sito, operator e root: vedi le righe di codice sopra`,
       `creare in ${SITE_REPOSITORY} il secret dell'environment codex-auth-rotation CODEX_SECRET_WRITER_TOKEN_${ownerEnv} (fine-grained, Secrets: read/write sul solo ${corpusRepo}), poi rilanciare con --dispatch-codex-auth-rotate`,
       `aggiornare la condizione del provider WIF (comandi sotto), poi provare un workflow del corpus: nessun errore di federazione`,
       `Pages: se https_enforced non e' stato accettato subito, rilanciare questo comando tra qualche minuto`,
-      `chiavi di deploy: se GitHub risponde 422 "key is already in use" la chiave pubblica e' ancora registrata sull'account vecchio; generare una coppia nuova per ogni shard e aggiornare il secret SHARD_<SEZIONE>_<LINGUA>_DEPLOY_KEY del sito`,
-      `a checklist completa: rilanciare con --apply --enable-actions per accendere Actions, poi aggiungere il webhook anche per il Mac host agenti se serve`,
+      `a checklist completa: rilanciare con --apply --enable-actions: accende Actions, verifica che tutti i file di .github/workflows di main siano registrati (se ne mancano: nuovo push che li tocca, poi rilanciare) e spegne generate-daily-brief.yml (daily brief bloccato dal proprietario dal 2026-10-25; non riattivarlo)`,
+      `webhook: il corpus punta a ${DEFAULT_WEBHOOK_URL} con lo stesso secret e gli stessi eventi del sito (lo crea il bootstrap se FRONTALIERE_GH_WEBHOOK_SECRET e' nell'ambiente: \`source bin/rc-env.sh\`); aggiungere route e identita' del nuovo owner in config/github-event-routing.json; verifica: consegne 2xx in settings/hooks e webhookEvents del coordinatore > 0`,
     ],
     wif: [
       `gcloud iam workload-identity-pools providers describe github --project=957502085858 --location=global --workload-identity-pool=corpus-github-actions --format='value(attributeCondition,attributeMapping)'`,
@@ -527,6 +539,47 @@ function applyDeployKeys(ctx, repo, desired) {
   return created ? { status: 'created', detail: `(${created})` } : 'unchanged';
 }
 
+function applyActionsPolicies(ctx, repo, desired) {
+  if (!desired.policies.length) return 'unchanged';
+  const base = `repos/${ctx.owner}/${repo.name}/actions/policies`;
+  const existing = ctx.ownerClient.getAll(base, 'policies', { headers: ACTIONS_POLICY_HEADERS });
+  if (!existing.ok && existing.status !== 404) throw new Error(`lettura policy Actions: HTTP ${existing.status} ${existing.message}`);
+  const names = new Set((existing.ok ? existing.data : []).map((item) => item.name));
+  let created = 0;
+  for (const policy of desired.policies) {
+    if (names.has(policy.name)) continue;
+    must(ctx.ownerClient.api('POST', base, { body: policy, headers: ACTIONS_POLICY_HEADERS }), `policy Actions ${policy.name}`);
+    created += 1;
+  }
+  return created ? { status: 'created', detail: `(${created})` } : 'unchanged';
+}
+
+/**
+ * Dopo l'accensione di Actions: ogni file di .github/workflows di main deve
+ * essere registrato (nel 2026 sette non lo erano) e i workflow bloccati restano spenti.
+ */
+function applyWorkflows(ctx, repo, desired, mirror) {
+  if (!desired.disabledWorkflows.length) return 'unchanged';
+  if (!ctx.options.enableActions) return 'skipped:dopo --enable-actions';
+  const base = `repos/${ctx.owner}/${repo.name}`;
+  const current = must(ctx.ownerClient.get(base), 'lettura repo').data;
+  if (current.default_branch !== MAIN) throw new Error(`il ramo predefinito e' ${current.default_branch}, non ${MAIN}: i workflow non si registrano`);
+  const tree = run(ctx.options.git, ['-C', mirror.path, 'ls-tree', '--name-only', `refs/heads/${MAIN}`, '.github/workflows/']);
+  const files = tree.status === 0 ? tree.stdout.split('\n').filter((line) => /\.ya?ml$/.test(line)) : [];
+  const registered = must(ctx.ownerClient.getAll(`${base}/actions/workflows`, 'workflows'), 'elenco workflow').data;
+  const byPath = new Map(registered.map((workflow) => [workflow.path, workflow]));
+  const missing = files.filter((file) => !byPath.has(file));
+  let disabled = 0;
+  for (const name of desired.disabledWorkflows) {
+    const workflow = byPath.get(`.github/workflows/${name}`);
+    if (!workflow || workflow.state !== 'active') continue;
+    must(ctx.ownerClient.api('PUT', `${base}/actions/workflows/${encodeName(name)}/disable`), `spegnimento ${name}`);
+    disabled += 1;
+  }
+  if (missing.length) return { status: 'skipped', detail: `(NON registrati ${missing.length}/${files.length}: ${missing.map((file) => file.split('/').pop()).join(', ')}; un nuovo push su main che li tocca li registra; spenti ora: ${disabled})` };
+  return disabled ? { status: 'updated', detail: `(${files.length} registrati; spenti ${desired.disabledWorkflows.join(', ')})` } : { status: 'unchanged', detail: `(${files.length} registrati)` };
+}
+
 function applyActions(ctx, repo, desired) {
   const base = `repos/${ctx.owner}/${repo.name}/actions/permissions`;
   const permissions = desired.actions.permissions;
@@ -648,12 +701,14 @@ export async function runBootstrap(options, { log = (line) => process.stdout.wri
     guard(ctx, repo.name, 'impostazioni', () => applyRepoSettings(ctx, repo, desired));
     guard(ctx, repo.name, 'pages', () => applyPages(ctx, repo, desired));
     guard(ctx, repo.name, 'variabili', () => applyVariables(ctx, repo, desired));
+    guard(ctx, repo.name, 'policy-actions', () => applyActionsPolicies(ctx, repo, desired));
     guard(ctx, repo.name, 'label', () => applyLabels(ctx, repo, desired));
     guard(ctx, repo.name, 'webhook', () => applyHooks(ctx, repo, desired, webhookSecret));
     guard(ctx, repo.name, 'ruleset', () => applyRulesets(ctx, repo, desired));
     guard(ctx, repo.name, 'accesso', () => applyAccess(ctx, repo, desired));
     guard(ctx, repo.name, 'chiavi-deploy', () => applyDeployKeys(ctx, repo, desired));
     if (options.enableActions) guard(ctx, repo.name, 'actions', () => applyActions(ctx, repo, desired));
+    if (desired.disabledWorkflows.length) guard(ctx, repo.name, 'workflow', () => applyWorkflows(ctx, repo, desired, mirror));
     guard(ctx, repo.name, 'secret', () => reportSecrets(ctx, repo, desired));
   }
   if (options.dispatchCodexAuthRotate) guard(ctx, corpusRepo, 'codex-auth-rotate', () => dispatchCodexAuthRotate(ctx, corpusRepo));
