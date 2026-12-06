@@ -11,7 +11,7 @@ export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..',
 export const FAKE_GH = join(dirname(fileURLToPath(import.meta.url)), 'fake-gh.mjs');
 export const OLD_OWNER = 'old-owner';
 export const NEW_OWNER = 'new-owner';
-export const WORKFLOW_FILES = ['enable-native-automerge.yml', 'generate-daily-brief.yml', 'publish-api.yml'];
+export const WORKFLOW_FILES = ['enable-native-automerge.yml', 'generate-daily-brief.yml', 'publish-api.yml', 'translate-pending.yml'];
 export const HOOK_SECRET_OLD = 'OLD_HOOK_SECRET_VALUE_123';
 
 function git(cwd, ...args) {
@@ -60,7 +60,7 @@ export function makeWorld({ owner = OLD_OWNER } = {}) {
       collaborators: { 'valerielinc-ops': repo.access === 'push' ? 'write' : 'read' },
       policies: repo.kind === 'corpus' ? [{ id: 24008, name: 'allow-pull_request_target-automerge-retry', target: 'actions', enforcement: 'active', conditions: { workflow_path: { include: ['.github/workflows/enable-native-automerge.yml'], exclude: [] } }, rules: [{ type: 'restrict_action_events', parameters: { allowed_events: ['pull_request_target'] } }] }] : [],
       // publish-api.yml volutamente non registrato: il bootstrap deve segnalarlo.
-      workflows: repo.kind === 'corpus' ? [{ path: '.github/workflows/enable-native-automerge.yml', name: 'a', state: 'active' }, { path: '.github/workflows/generate-daily-brief.yml', name: 'b', state: 'active' }] : [],
+      workflows: repo.kind === 'corpus' ? [{ path: '.github/workflows/enable-native-automerge.yml', name: 'a', state: 'active' }, { path: '.github/workflows/generate-daily-brief.yml', name: 'b', state: 'active' }, { path: '.github/workflows/translate-pending.yml', name: 'c', state: 'active' }] : [],
       keys: repo.kind === 'shard' ? [{ id: 900 + index, title: 'site deploy', key: `ssh-ed25519 AAAAKEY${index} comment`, read_only: false, verified: true, created_at: 'x' }] : [],
     };
   });

@@ -7,9 +7,9 @@
 // firebase-server). Nessuna dipendenza fuori da Node.
 
 import { createSign } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -60,6 +60,9 @@ export const PULL_REQUEST_TARGET_POLICY = Object.freeze({
 // Workflow del corpus da lasciare spenti dopo la ricreazione: il daily brief e'
 // bloccato dal proprietario dal 2026-10-25.
 export const BLOCKED_WORKFLOWS = Object.freeze(['generate-daily-brief.yml']);
+// Workflow che devono esserci su `main` e risultare registrati: `translate-pending.yml` e' `identical`
+// (nasce nel sito e scende col trasporto) e al 2026-12-05 mancava, con la traduzione ferma.
+export const REQUIRED_WORKFLOWS = Object.freeze(['translate-pending.yml']);
 
 const SHARD_SECTIONS = ['articolifrontaliere', 'articolisvizzera'];
 const SHARD_LOCALES = ['it', 'en', 'de', 'fr'];
@@ -177,12 +180,21 @@ export function createGhClient({ bin, prefixArgs = [], env = {}, redact = (text)
   function api(method, path, { body, headers } = {}) {
     const args = [...prefixArgs, 'api', '-X', method, path];
     for (const [name, value] of Object.entries(headers || {})) args.push('-H', `${name}: ${value}`);
-    if (body !== undefined) args.push('--input', '-');
-    const result = runner(bin, args, {
-      env,
-      input: body !== undefined ? JSON.stringify(body) : undefined,
-      timeoutMs: 120_000,
-    });
+    // Il body va in un file 0600 (`--input <file>`), mai dallo stdin: il coordinatore non lo
+    // inoltra e `--input -` arriva vuoto (422 "data cannot be null"); dal 2026-12-05 il client lo rifiuta.
+    let bodyDir = null;
+    let result;
+    try {
+      if (body !== undefined) {
+        bodyDir = mkdtempSync(join(tmpdir(), 'corpus-account-body-'));
+        const bodyFile = join(bodyDir, 'body.json');
+        writeFileSync(bodyFile, JSON.stringify(body), { mode: 0o600 });
+        args.push('--input', bodyFile);
+      }
+      result = runner(bin, args, { env, timeoutMs: 120_000 });
+    } finally {
+      if (bodyDir) rmSync(bodyDir, { recursive: true, force: true });
+    }
     if (result.error && !result.timedOut) {
       return { ok: false, status: null, data: null, message: redact(`${bin}: ${result.error.message}`) };
     }

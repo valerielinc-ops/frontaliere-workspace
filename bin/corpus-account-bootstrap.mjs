@@ -27,7 +27,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  ACTIONS_POLICY_HEADERS, BLOCKED_WORKFLOWS, PULL_REQUEST_TARGET_POLICY, DEFAULT_ACCESS_LOGIN, DEFAULT_MIRROR_ROOT, DEFAULT_WEBHOOK_EVENTS, DEFAULT_WEBHOOK_URL, EXIT, IDENTITY_FILE,
+  ACTIONS_POLICY_HEADERS, BLOCKED_WORKFLOWS, PULL_REQUEST_TARGET_POLICY, REQUIRED_WORKFLOWS, DEFAULT_ACCESS_LOGIN, DEFAULT_MIRROR_ROOT, DEFAULT_WEBHOOK_EVENTS, DEFAULT_WEBHOOK_URL, EXIT, IDENTITY_FILE,
   RC_PROJECT, SITE_REPOSITORY, WIF_POOL, WIF_SERVICE_ACCOUNTS, createGhClient, envKeyForOwner,
   inventory, latestSettingsDir, loadRemoteConfigServerValue, readIdentity, readSettings, redactor, resolveRealGh,
   run, selectRepos, sshKeyMaterial,
@@ -51,6 +51,7 @@ const HELP = `Uso: corpus-account-bootstrap --owner <nuovo-owner> [--apply] [opz
   --identity-file <path>   identita' attuale del corpus (default config/corpus-identity.json)
   --allow-existing-owner   consente --apply sull'owner gia' in uso (di norma e' un errore)
   --org                    il nuovo owner e' un'organizzazione (default: rilevato)
+  --min-quota <n>          con --apply: si ferma (3) se al PAT restano meno di n richieste REST nell'ora (default 500)
   --push-batch <n>         ref per push (default 100)
   --push-timeout-min <n>   tempo massimo di un push (default 90)
   --default-gh <bin>       gh con l'identita' default (default: gh)
@@ -65,7 +66,7 @@ export function parseArgs(argv) {
   const options = {
     owner: null, apply: false, patKey: null, settingsDir: null, mirrorRoot: process.env.CORPUS_MIRROR_ROOT || DEFAULT_MIRROR_ROOT,
     only: [], webhookUrls: [], enableActions: false, dispatchCodexAuthRotate: false, accessLogin: DEFAULT_ACCESS_LOGIN,
-    identityFile: IDENTITY_FILE, allowExistingOwner: false, org: false, pushBatch: 100, pushTimeoutMin: 90,
+    identityFile: IDENTITY_FILE, allowExistingOwner: false, org: false, minQuota: 500, pushBatch: 100, pushTimeoutMin: 90,
     defaultGh: 'gh', ownerGh: null, git: 'git', urlTemplate: DEFAULT_URL_TEMPLATE, help: false,
   };
   const args = [...argv];
@@ -95,6 +96,7 @@ export function parseArgs(argv) {
     else if (arg === '--identity-file') options.identityFile = resolve(take(arg));
     else if (arg === '--allow-existing-owner') options.allowExistingOwner = true;
     else if (arg === '--org') options.org = true;
+    else if (arg === '--min-quota') options.minQuota = integer(arg);
     else if (arg === '--push-batch') options.pushBatch = integer(arg);
     else if (arg === '--push-timeout-min') options.pushTimeoutMin = integer(arg);
     else if (arg === '--default-gh') options.defaultGh = take(arg);
@@ -187,9 +189,89 @@ function mirrorInfo(options, repoName) {
   return { ok: heads.length > 0, path, heads, tags, excluded, hasMain: heads.some(([name]) => name === `refs/heads/${MAIN}`) };
 }
 
+// --- workflow del mirror: policy PRT, workflow richiesti, owner citato -----------
+
+/**
+ * Eventi dichiarati nel blocco `on:` di un workflow (parser a righe, senza
+ * dipendenze: copre `on: push`, `on: [a, b]`, la mappa e l'elenco a trattini).
+ */
+export function workflowTriggers(text) {
+  const lines = String(text).split('\n');
+  const start = lines.findIndex((line) => /^(?:on|"on"|'on')\s*:/.test(line));
+  if (start < 0) return [];
+  const head = lines[start].replace(/^(?:on|"on"|'on')\s*:/, '').replace(/\s+#.*$/, '').trim();
+  if (head) return head.replace(/^\[|\]$/g, '').split(',').map((name) => name.trim()).filter(Boolean);
+  const events = [];
+  let baseIndent = null;
+  for (const line of lines.slice(start + 1)) {
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    const indent = line.length - line.trimStart().length;
+    if (indent === 0) break;
+    if (baseIndent === null) baseIndent = indent;
+    if (indent !== baseIndent) continue;
+    const key = /^\s*(?:-\s*)?([a-z_]+)\s*:?/.exec(line);
+    if (key) events.push(key[1]);
+  }
+  return events;
+}
+
+/** File di `.github/workflows` di `main` del mirror, con il testo (`git show`). */
+function mirrorWorkflows(options, mirror) {
+  if (!mirror.ok) return [];
+  const tree = run(options.git, ['-C', mirror.path, 'ls-tree', '--name-only', `refs/heads/${MAIN}`, '.github/workflows/']);
+  if (tree.status !== 0) return [];
+  return tree.stdout.split('\n').filter((line) => /\.ya?ml$/.test(line)).map((file) => {
+    const shown = run(options.git, ['-C', mirror.path, 'show', `refs/heads/${MAIN}:${file}`]);
+    return { file, text: shown.status === 0 ? shown.stdout : '' };
+  });
+}
+
+/**
+ * Controlli di sola lettura sul mirror (nessuna rete):
+ *  - ogni workflow `pull_request_target` deve stare in una policy Actions, e ogni suo evento
+ *    deve essere tra quelli consentiti (la policy e' una allowlist: l'evento non elencato
+ *    smette di partire, `startup_failure` senza job);
+ *  - i workflow richiesti (`translate-pending.yml`) devono esistere su `main`;
+ *  - i file che citano ancora il vecchio owner (guardie `github.repository == '<owner>/...'`).
+ */
+export function inspectWorkflows({ workflows, policies = [], oldOwner = null, required = REQUIRED_WORKFLOWS }) {
+  const allowedByPath = new Map();
+  for (const policy of policies) {
+    const events = policy.rules?.filter((rule) => rule.type === 'restrict_action_events').flatMap((rule) => rule.parameters?.allowed_events || []) || [];
+    for (const path of policy.conditions?.workflow_path?.include || []) {
+      allowedByPath.set(path, new Set([...(allowedByPath.get(path) || []), ...events]));
+    }
+  }
+  const uncoveredPullRequestTarget = [];
+  const blockedEvents = [];
+  const ownerReferences = [];
+  for (const { file, text } of workflows) {
+    const triggers = workflowTriggers(text);
+    const allowed = allowedByPath.get(file);
+    if (triggers.includes('pull_request_target') && !allowed) uncoveredPullRequestTarget.push(file);
+    if (allowed) {
+      const blocked = triggers.filter((event) => !allowed.has(event));
+      if (blocked.length) blockedEvents.push({ file, events: blocked });
+    }
+    if (oldOwner && text.toLowerCase().includes(`${oldOwner.toLowerCase()}/`)) ownerReferences.push(file);
+  }
+  const present = new Set(workflows.map(({ file }) => file.split('/').pop()));
+  const requiredMissing = required.filter((name) => !present.has(name));
+  return { uncoveredPullRequestTarget, blockedEvents, ownerReferences, requiredMissing, files: workflows.length };
+}
+
+function workflowFindingLines(findings) {
+  const lines = [];
+  for (const file of findings.uncoveredPullRequestTarget) lines.push(`✖ ${file} usa pull_request_target senza una policy Actions: partirebbe in startup_failure (aggiungere il path alla policy, PULL_REQUEST_TARGET_POLICY in bin/corpus-account-lib.mjs, e rilanciare)`);
+  for (const { file, events } of findings.blockedEvents) lines.push(`✖ ${file}: la policy non consente ${events.join(', ')} (e' una allowlist: quegli eventi smetterebbero di partire; aggiungerli alla policy)`);
+  for (const name of findings.requiredMissing) lines.push(`✖ ${name} manca da .github/workflows di main nel mirror (il trasporto dal sito non e' arrivato: il workflow non si registra)`);
+  if (findings.ownerReferences.length) lines.push(`${findings.ownerReferences.length} workflow citano ancora il vecchio owner (${findings.ownerReferences.slice(0, 5).map((file) => file.split('/').pop()).join(', ')}${findings.ownerReferences.length > 5 ? ', ...' : ''}): guardie \`github.repository == '<owner>/...'\` da sostituire nella PR del corpus, altrimenti quei job saltano in silenzio`);
+  return lines;
+}
+
 // --- piano -----------------------------------------------------------------
 
-export function planLines({ repo, desired, mirror, owner, options }) {
+export function planLines({ repo, desired, mirror, owner, options, findings = null }) {
   const lines = [];
   lines.push(`crea ${owner}/${repo.name} (${repo.private ? 'privato' : 'pubblico'}) se non esiste${options.enableActions ? '' : '; Actions spento finche\' non si usa --enable-actions'}`);
   if (mirror.ok) {
@@ -202,6 +284,8 @@ export function planLines({ repo, desired, mirror, owner, options }) {
     lines.push(`Pages: ${desired.pages.build_type}${desired.pages.source ? ` da ${desired.pages.source.branch}${desired.pages.source.path}` : ''}${desired.pages.cname ? `, cname ${desired.pages.cname}` : ''}${desired.pages.https_enforced ? ', https obbligatorio' : ''}`);
   }
   for (const policy of desired.policies) lines.push(`policy Actions "${policy.name}" (${policy.enforcement}) per ${(policy.conditions?.workflow_path?.include || []).map((path) => path.split('/').pop()).join(', ') || 'tutti i workflow'}: creata se manca (POST actions/policies, X-GitHub-Api-Version ${ACTIONS_POLICY_HEADERS['X-GitHub-Api-Version']})`);
+  if (findings) for (const line of workflowFindingLines(findings)) lines.push(line);
+  if (repo.kind === 'corpus' || repo.kind === 'shard') lines.push('secret scanning: rilevazione abilitata se spenta (security_and_analysis.secret_scanning); la push protection NON si tocca (puo\' respingere i push degli shard)');
   if (desired.variables.length) lines.push(`variabili (${desired.variables.length}): ${desired.variables.map((variable) => variable.name).join(', ')}`);
   if (desired.labels.length) lines.push(`label (${desired.labels.length})`);
   for (const hook of desired.hooks) lines.push(`webhook ${hook.url} [${hook.events.join(', ')}], secret da FRONTALIERE_GH_WEBHOOK_SECRET`);
@@ -223,6 +307,7 @@ export function checklist({ owner, patKey, corpusRepo = 'frontaliere-articles' }
       `frontaliere-articles/scripts/lib/corpus-repository.mjs: ripiego di GITHUB_REPOSITORY (owner ${owner})`,
       `infra/cloudflare-worker/locale-router.js: costante CORPUS_PAGES_OWNER = ${owner} (con i test del Worker)`,
       `frontaliere-si-o-no/functions/: costanti col nome del repo corpus (es. loopClockTable.js) e il loro test di parita' col JSON del sito`,
+      `frontaliere-articles/.github/workflows: le guardie \`github.repository == '<owner>/frontaliere-articles'\` (15 file al 2026-12-06: auto-merge-enroll-sweep, issue-fix, followup-drainer, ...) citano l'owner in chiaro: senza sostituirle quei job saltano in silenzio; il piano le conta (passo verifica-workflow). File \`identical\` si correggono nel sito (bin/where-to-fix)`,
       `frontaliere-operator/kernel/config/corpus-identity.mjs: owner e URL Pages`,
       `frontaliere-si-o-no/.github/workflows/codex-auth-rotate.yml: target di default e variabile d'ambiente CODEX_SECRET_WRITER_TOKEN_${ownerEnv} nei due step che le elencano`,
       `coordinatore GitHub locale: identita' ${owner} (launchd ch.frontaliere.github-coordinator-${owner}), poi bin/github-coordinator-release deploy`,
@@ -230,11 +315,13 @@ export function checklist({ owner, patKey, corpusRepo = 'frontaliere-articles' }
     owner: [
       `creare l'account GitHub ${owner} e il PAT classico senza scadenza (scope repo, workflow, admin:repo_hook, delete_repo)`,
       `salvare il PAT in Remote Config, namespace firebase-server, chiave ${patKey} (mai in un file o nella chat)`,
-      `GitHub App frontaliere-automation (id 4131376, owner valerielinc-ops, pubblica): installarla su ${owner} (github.com/apps/frontaliere-automation, "Install" sull'account, solo i repo del corpus); poi dalla pagina dell'App generare una chiave privata e impostare i secret APP_ID (4131376) e APP_PRIVATE_KEY su ${owner}/${corpusRepo} (\`gh secret set APP_PRIVATE_KEY --repo ${owner}/${corpusRepo} --body-file <percorso assoluto di chiave.pem, 0600>\`; non usare \`< file\`: il coordinatore non inoltra lo stdin e il secret resta vuoto, verifica nel log della prima run che la variabile compaia come \`***\`), poi cancellare il file .pem. Verifica: \`gh api repos/${owner}/${corpusRepo}/actions/secrets --jq '.secrets[].name'\` elenca APP_ID e APP_PRIVATE_KEY`,
-      `chiavi di deploy degli shard (8 repo frontaliere-articoli{frontaliere,svizzera}-{it,en,de,fr}): il secret del sito SHARD_<SEZIONE>_<LINGUA>_DEPLOY_KEY e' la parte privata; GitHub accetta la stessa chiave pubblica su un solo repo (422 "key is already in use"), quindi su un account nuovo si genera una coppia per shard (ssh-keygen -t ed25519), si aggiunge la pubblica allo shard e si aggiorna il secret con \`gh secret set NAME --body-file <percorso assoluto, 0600>\` su ${SITE_REPOSITORY} (mai \`< file\`: stdin non inoltrato, secret vuoto); verifica: \`gh api repos/${owner}/<shard>/keys\` ha la chiave e un push di prova dello shard riesce`,
+      `GitHub App frontaliere-automation (id 4131376, owner valerielinc-ops, pubblica): (1) installarla su ${owner} (github.com/apps/frontaliere-automation, "Install", solo i repo del corpus) e ACCETTARE la richiesta di permessi dell'installazione (github.com/settings/installations > Configure: contents, pull requests, workflows, actions in scrittura; un'installazione con permessi in attesa conia token senza \`workflows: write\`); (2) dalla pagina dell'App generare UNA chiave privata (.pem) e impostare i secret APP_ID (4131376) e APP_PRIVATE_KEY su ${owner}/${corpusRepo} SOLO con \`gh secret set APP_PRIVATE_KEY --repo ${owner}/${corpusRepo} --body-file <percorso assoluto di chiave.pem, 0600>\` (mai \`< file\`: il coordinatore non inoltra lo stdin e il secret resta vuoto senza errore); (3) verifica: \`gh workflow run auto-merge-enroll-sweep.yml --repo ${owner}/${corpusRepo}\` e nel log \`APP_PRIVATE_KEY: ***\` e \`mint-app-token: minted installation token for ${owner}/${corpusRepo} (workflows=write; actions=write; data-refresh=write)\` (un \`::warning::\` su workflows o data-refresh = permessi non accettati); (4) SOLO ADESSO cancellare il .pem con \`rm -P\`. La chiave non entra mai in un job che esegue codice delle PR (da li' si coniano token per ogni installazione); lo sweep e il post-review sono job separati. Verifica nomi: \`gh api repos/${owner}/${corpusRepo}/actions/secrets --jq '.secrets[].name'\` elenca APP_ID e APP_PRIVATE_KEY`,
+      `chiavi di deploy degli shard (8 repo frontaliere-articoli{frontaliere,svizzera}-{it,en,de,fr}; il secret del sito SHARD_<SEZIONE>_<LINGUA>_DEPLOY_KEY e' la parte privata; per gli shard uri/vaud/vallese, SHARD_{URI,VAUD,VALLESE}_*, l'environment del sito e' shard-secrets-overflow): GitHub accetta la stessa chiave pubblica su un solo repo (422 "key is already in use"), quindi su un account nuovo si genera una coppia per shard (ssh-keygen -t ed25519 -N '' in una cartella 0700), si aggiunge la pubblica allo shard e si aggiorna il secret con \`gh secret set NAME --repo ${SITE_REPOSITORY} --body-file <percorso assoluto, 0600>\` (con \`--env shard-secrets-overflow\` per uri/vaud/vallese; mai \`< file\`: stdin non inoltrato, secret vuoto). Verifica PRIMA di cancellare le chiavi sorgente: nel log di una deploy-publish del sito ogni nome deve comparire come \`NAME: ***\` (una riga \`NAME: \` vuota = secret vuoto); poi \`rm -P\`. Anche \`gh api repos/${owner}/<shard>/keys\` deve avere la chiave`,
       `Worker Cloudflare: CORPUS_PAGES_OWNER = ${owner} (sessione SEO, con i test di parita'); sito, operator e root: vedi le righe di codice sopra`,
       `creare in ${SITE_REPOSITORY} il secret dell'environment codex-auth-rotation CODEX_SECRET_WRITER_TOKEN_${ownerEnv} (fine-grained, Secrets: read/write sul solo ${corpusRepo}), poi rilanciare con --dispatch-codex-auth-rotate`,
       `aggiornare la condizione del provider WIF (comandi sotto), poi provare un workflow del corpus: nessun errore di federazione`,
+      `secret scanning: lo abilita il bootstrap (solo la rilevazione) su ${corpusRepo} e sugli 8 shard; la push protection resta spenta perche' puo' respingere i push degli shard. Verifica: \`gh api repos/${owner}/<repo> --jq .security_and_analysis.secret_scanning.status\` = enabled, poi il workflow secret-scanning-sweep del sito (la prima sweep puo' mostrare alert storici aperti)`,
+      `quota: il PAT dell'owner ha 5.000 richieste REST l'ora, la stessa quota della CI del corpus (anche bin/gh-consolato la consuma). Con dei 403: \`gh api rate_limit\` (gratuito) prima di pensare a sospensione o token rotto; remaining=0 e' quota esaurita. Un consumo costante sopra 100 richieste al minuto e' quasi sempre un ciclo di attesa moltiplicato per la concorrenza (nel 2026-12 un watcher con \`gh run view\` ogni 2 s): cercalo nei workflow prima di spostare identita'`,
       `Pages: se https_enforced non e' stato accettato subito, rilanciare questo comando tra qualche minuto`,
       `a checklist completa: rilanciare con --apply --enable-actions: accende Actions, verifica che tutti i file di .github/workflows di main siano registrati (se ne mancano: nuovo push che li tocca, poi rilanciare) e spegne generate-daily-brief.yml (daily brief bloccato dal proprietario dal 2026-10-25; non riattivarlo)`,
       `webhook: il corpus punta a ${DEFAULT_WEBHOOK_URL} con lo stesso secret e gli stessi eventi del sito (lo crea il bootstrap se FRONTALIERE_GH_WEBHOOK_SECRET e' nell'ambiente: \`source bin/rc-env.sh\`); aggiungere route e identita' del nuovo owner in config/github-event-routing.json; verifica: consegne 2xx in settings/hooks e webhookEvents del coordinatore > 0`,
@@ -242,6 +329,7 @@ export function checklist({ owner, patKey, corpusRepo = 'frontaliere-articles' }
     wif: [
       `gcloud iam workload-identity-pools providers describe github --project=957502085858 --location=global --workload-identity-pool=corpus-github-actions --format='value(attributeCondition,attributeMapping)'`,
       `gcloud iam workload-identity-pools providers update-oidc github --project=957502085858 --location=global --workload-identity-pool=corpus-github-actions --attribute-condition='<CONDIZIONE ATTUALE con il vecchio owner sostituito da "${owner}">'   # provider ${WIF_POOL}/providers/github`,
+      `gcloud projects get-iam-policy ${RC_PROJECT} --flatten=bindings --filter='bindings.members:corpus-actions-ci@' --format='value(bindings.role)'   # verifica: roles/datastore.user e operatorRemoteConfigReader (stanno sul service account e sopravvivono alla ricreazione; se mancano, il proprietario li concede)`,
       ...WIF_SERVICE_ACCOUNTS.map((account) => `gcloud iam service-accounts add-iam-policy-binding ${account} --project=${RC_PROJECT} --role=roles/iam.workloadIdentityUser --member='principalSet://iam.googleapis.com/${WIF_POOL}/attribute.repository/${owner}/${corpusRepo}'   # se l'attributo mappato e' diverso, adatta`),
     ],
   };
@@ -301,7 +389,8 @@ function guard(ctx, repo, step, fn) {
     else record(ctx, repo, step, outcome.status, outcome.detail);
     return outcome;
   } catch (error) {
-    record(ctx, repo, step, 'failed', ctx.redact(error.message));
+    const hint = /rate limit/i.test(error.message) ? ' (quota REST del PAT esaurita: leggere `gh api rate_limit` (gratuito) e rilanciare dopo il reset; il giro riprende da dove si e\' fermato)' : '';
+    record(ctx, repo, step, 'failed', ctx.redact(error.message) + hint);
     return 'failed';
   }
 }
@@ -577,7 +666,35 @@ function applyWorkflows(ctx, repo, desired, mirror) {
     disabled += 1;
   }
   if (missing.length) return { status: 'skipped', detail: `(NON registrati ${missing.length}/${files.length}: ${missing.map((file) => file.split('/').pop()).join(', ')}; un nuovo push su main che li tocca li registra; spenti ora: ${disabled})` };
-  return disabled ? { status: 'updated', detail: `(${files.length} registrati; spenti ${desired.disabledWorkflows.join(', ')})` } : { status: 'unchanged', detail: `(${files.length} registrati)` };
+  return disabled ? { status: 'updated', detail: `(${registered.length} registrati, ${files.length} file di main; spenti ${desired.disabledWorkflows.join(', ')})` } : { status: 'unchanged', detail: `(${registered.length} registrati, ${files.length} file di main)` };
+}
+
+/** Controlli del mirror su policy PRT, workflow richiesti e owner citato (nessuna rete). */
+function verifyWorkflows(ctx, repo, findings) {
+  if (!findings) return 'unchanged';
+  const lines = workflowFindingLines(findings);
+  if (!lines.length) return { status: 'unchanged', detail: `(${findings.files} workflow di main: PRT coperti dalla policy, richiesti presenti)` };
+  const hard = findings.uncoveredPullRequestTarget.length + findings.blockedEvents.length + findings.requiredMissing.length;
+  return { status: hard ? 'failed' : 'skipped', detail: `(${lines.join('; ')})` };
+}
+
+/**
+ * Secret scanning: SOLO la rilevazione. La push protection resta com'e': puo' respingere i
+ * push degli shard (che contengono pagine generate). Letto prima, scritto solo se non e' acceso.
+ */
+function applySecretScanning(ctx, repo) {
+  if (repo.private) return 'skipped:repo privato (serve GitHub Advanced Security)';
+  const base = `repos/${ctx.owner}/${repo.name}`;
+  const current = must(ctx.ownerClient.get(base), 'lettura repo').data;
+  const analysis = current.security_and_analysis;
+  if (!analysis) return { status: 'skipped', detail: '(security_and_analysis non esposto al PAT: servono i diritti di admin sul repo)' };
+  if (analysis.secret_scanning?.status === 'enabled') return 'unchanged';
+  const response = ctx.ownerClient.api('PATCH', base, { body: { security_and_analysis: { secret_scanning: { status: 'enabled' } } } });
+  if (!response.ok) {
+    if (response.status === 422 || response.status === 403) return { status: 'skipped', detail: `(non accettato: ${response.message})` };
+    throw new Error(`secret scanning: HTTP ${response.status} ${response.message}`);
+  }
+  return { status: 'updated', detail: '(rilevazione abilitata; push protection invariata)' };
 }
 
 function applyActions(ctx, repo, desired) {
@@ -628,11 +745,20 @@ export async function runBootstrap(options, { log = (line) => process.stdout.wri
   log(`  mirror: ${options.mirrorRoot}`);
   log(`  impostazioni: ${settingsDir || 'nessuna esportazione trovata: si usano i valori di ripiego'}`);
   const missingMirrors = repos.filter((repo) => !mirrors.get(repo.name).ok);
+  // Controlli sul mirror (solo lettura locale): policy PRT, workflow richiesti, vecchio owner citato.
+  const findingsByRepo = new Map();
+  for (const repo of repos) {
+    if (repo.kind !== 'corpus' || !mirrors.get(repo.name).ok) continue;
+    const oldOwner = current && current.owner.toLowerCase() !== options.owner.toLowerCase() ? current.owner : null;
+    findingsByRepo.set(repo.name, inspectWorkflows({
+      workflows: mirrorWorkflows(options, mirrors.get(repo.name)), policies: desiredByRepo.get(repo.name).policies, oldOwner,
+    }));
+  }
 
   if (!options.apply) {
     for (const repo of repos) {
       log(repo.name);
-      for (const line of planLines({ repo, desired: desiredByRepo.get(repo.name), mirror: mirrors.get(repo.name), owner: options.owner, options })) log(`  - ${line}`);
+      for (const line of planLines({ repo, desired: desiredByRepo.get(repo.name), mirror: mirrors.get(repo.name), owner: options.owner, options, findings: findingsByRepo.get(repo.name) || null })) log(`  - ${line}`);
     }
     if (options.dispatchCodexAuthRotate) log(`codex-auth-rotate: avvio di codex-auth-rotate.yml su ${SITE_REPOSITORY} (force, target ${options.owner}/${corpusRepo})`);
     log('');
@@ -669,6 +795,19 @@ export async function runBootstrap(options, { log = (line) => process.stdout.wri
     log(`✖ il PAT appartiene a ${who.data?.login}, non a ${options.owner}`);
     return { exitCode: EXIT.PREREQUISITE };
   }
+  // Quota: il PAT dell'owner ha 5.000 richieste REST l'ora (e' la stessa della CI del corpus). La lettura e' gratuita.
+  const quota = ctx.ownerClient.get('rate_limit');
+  const core = quota.ok ? quota.data?.resources?.core : null;
+  if (core && Number.isFinite(core.remaining)) {
+    const resetAt = core.reset ? new Date(core.reset * 1000).toISOString() : 'sconosciuto';
+    log(`  quota REST del PAT: ${core.remaining}/${core.limit} richieste, reset ${resetAt}`);
+    if (core.remaining < options.minQuota) {
+      log(`✖ al PAT restano ${core.remaining} richieste (soglia ${options.minQuota}): rilanciare dopo il reset (${resetAt}) o abbassare --min-quota. Un 403 con remaining=0 e' quota esaurita, non una sospensione`);
+      return { exitCode: EXIT.PREREQUISITE };
+    }
+  } else {
+    log(`  quota REST non leggibile (${quota.message || 'risposta vuota'}): si prosegue`);
+  }
   const defaultWho = ctx.defaultClient.get('user');
   ctx.defaultLogin = defaultWho.ok ? defaultWho.data?.login : null;
   const webhookSecret = env.FRONTALIERE_GH_WEBHOOK_SECRET || '';
@@ -702,11 +841,13 @@ export async function runBootstrap(options, { log = (line) => process.stdout.wri
     guard(ctx, repo.name, 'pages', () => applyPages(ctx, repo, desired));
     guard(ctx, repo.name, 'variabili', () => applyVariables(ctx, repo, desired));
     guard(ctx, repo.name, 'policy-actions', () => applyActionsPolicies(ctx, repo, desired));
+    if (findingsByRepo.has(repo.name)) guard(ctx, repo.name, 'verifica-workflow', () => verifyWorkflows(ctx, repo, findingsByRepo.get(repo.name)));
     guard(ctx, repo.name, 'label', () => applyLabels(ctx, repo, desired));
     guard(ctx, repo.name, 'webhook', () => applyHooks(ctx, repo, desired, webhookSecret));
     guard(ctx, repo.name, 'ruleset', () => applyRulesets(ctx, repo, desired));
     guard(ctx, repo.name, 'accesso', () => applyAccess(ctx, repo, desired));
     guard(ctx, repo.name, 'chiavi-deploy', () => applyDeployKeys(ctx, repo, desired));
+    if (repo.kind === 'corpus' || repo.kind === 'shard') guard(ctx, repo.name, 'secret-scanning', () => applySecretScanning(ctx, repo));
     if (options.enableActions) guard(ctx, repo.name, 'actions', () => applyActions(ctx, repo, desired));
     if (desired.disabledWorkflows.length) guard(ctx, repo.name, 'workflow', () => applyWorkflows(ctx, repo, desired, mirror));
     guard(ctx, repo.name, 'secret', () => reportSecrets(ctx, repo, desired));

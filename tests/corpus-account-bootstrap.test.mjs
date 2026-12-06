@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { EXIT, envKeyForOwner, redactor, sshKeyMaterial } from '../bin/corpus-account-lib.mjs';
-import { checklist, desiredState, parseArgs, runBootstrap, UsageError } from '../bin/corpus-account-bootstrap.mjs';
+import { EXIT, createGhClient, envKeyForOwner, redactor, sshKeyMaterial } from '../bin/corpus-account-lib.mjs';
+import { checklist, desiredState, inspectWorkflows, parseArgs, runBootstrap, UsageError, workflowTriggers } from '../bin/corpus-account-bootstrap.mjs';
 import { NEW_OWNER, OLD_OWNER, ROOT, cloneWorld, makeWorld } from './fixtures/corpus-account/world.mjs';
 
 const BACKUP = join(ROOT, 'bin', 'corpus-account-backup');
@@ -304,16 +304,17 @@ test('apply: la policy Actions di pull_request_target si ricrea con l\'header di
 test('--enable-actions: segnala i workflow non registrati e spegne il daily brief, senza ripetere', () => {
   const world = prepared();
   assert.equal(bootstrap(world, ['--apply', '--only', 'frontaliere-articles']).status, EXIT.OK);
-  // GitHub registra i workflow dei file di main quando Actions e' acceso: qui due su tre (publish-api.yml no).
+  // GitHub registra i workflow dei file di main quando Actions e' acceso: qui tre su quattro (publish-api.yml no).
   const seeded = state(world);
   seeded.repos[`${NEW_OWNER}/frontaliere-articles`].workflows = [
     { path: '.github/workflows/enable-native-automerge.yml', name: 'a', state: 'active' },
     { path: '.github/workflows/generate-daily-brief.yml', name: 'b', state: 'active' },
+    { path: '.github/workflows/translate-pending.yml', name: 'c', state: 'active' },
   ];
   writeFileSync(world.statePath, JSON.stringify(seeded));
   const first = bootstrap(world, ['--apply', '--only', 'frontaliere-articles', '--enable-actions']);
   assert.equal(first.status, EXIT.OK, first.stdout + first.stderr);
-  assert.match(first.stdout, /workflow: skipped \(NON registrati 1\/3: publish-api\.yml/);
+  assert.match(first.stdout, /workflow: skipped \(NON registrati 1\/4: publish-api\.yml/);
   const corpus = state(world).repos[`${NEW_OWNER}/frontaliere-articles`];
   assert.equal(corpus.workflows.find((workflow) => workflow.path.endsWith('generate-daily-brief.yml')).state, 'disabled_manually');
   assert.equal(corpus.workflows.find((workflow) => workflow.path.endsWith('enable-native-automerge.yml')).state, 'active');
@@ -334,4 +335,112 @@ test('checklist: App, deploy key dello shard, webhook e riga dei workflow', () =
   for (const needle of ['4131376', 'APP_ID', '.pem', 'SHARD_<SEZIONE>_<LINGUA>_DEPLOY_KEY', 'generate-daily-brief.yml', 'github-event-routing.json', 'CORPUS_PAGES_OWNER']) {
     assert.ok(text.includes(needle), needle);
   }
+  // Lezioni della migrazione del 2026-12: chiave App solo con --body-file e verificata prima del rm -P,
+  // permessi dell'installazione, deploy key con censimento `NAME: ***`, secret scanning, quota.
+  for (const needle of ['--body-file', 'minted installation token', 'rm -P', 'workflows: write', 'shard-secrets-overflow', 'NAME: ***', 'secret scanning', 'push protection', 'rate_limit', '5.000']) {
+    assert.ok(text.includes(needle), needle);
+  }
+  assert.ok(!/gh secret set [^`]*< file/.test(text.replace(/mai \\?`< file\\?`/g, '')), 'nessun secret set da stdin');
+  const wif = lists.wif.join('\n');
+  assert.ok(wif.includes('roles/datastore.user') && wif.includes('corpus-actions-ci@'), 'verifica IAM del service account');
+  assert.ok(lists.code.join('\n').includes("github.repository == '<owner>/frontaliere-articles'"), 'guardie con l\'owner in chiaro');
+});
+
+test('createGhClient: il body passa da un file 0600 (--input <file>), mai da stdin, ed e rimosso', () => {
+  const seen = [];
+  const client = createGhClient({
+    bin: 'x',
+    runner: (bin, args) => {
+      const file = args[args.indexOf('--input') + 1];
+      seen.push({ file, mode: statSync(file).mode & 0o777, body: readFileSync(file, 'utf8') });
+      return { status: 0, stdout: '', stderr: '', error: null, timedOut: false };
+    },
+  });
+  assert.equal(client.api('POST', 'repos/o/r/actions/policies', { body: { name: 'p' } }).ok, true);
+  assert.equal(seen.length, 1);
+  assert.notEqual(seen[0].file, '-');
+  assert.ok(seen[0].file.startsWith('/'), 'percorso assoluto');
+  assert.equal(seen[0].mode, 0o600);
+  assert.equal(seen[0].body, '{"name":"p"}');
+  assert.ok(!existsSync(seen[0].file), 'file temporaneo rimosso');
+});
+
+test('workflowTriggers: mappa, lista, inline, scalare, commenti', () => {
+  assert.deepEqual(workflowTriggers('name: x\non:\n  # nota\n  workflow_call:\n    inputs: {}\n  pull_request_target:\n    types: [edited]\npermissions: {}\n'), ['workflow_call', 'pull_request_target']);
+  assert.deepEqual(workflowTriggers('on: [push, pull_request]\n'), ['push', 'pull_request']);
+  assert.deepEqual(workflowTriggers('on:\n  - push\n  - schedule\n'), ['push', 'schedule']);
+  assert.deepEqual(workflowTriggers('on: push\n'), ['push']);
+  assert.deepEqual(workflowTriggers('name: x\n'), []);
+});
+
+test('inspectWorkflows: PRT senza policy, evento non consentito, richiesto mancante, owner citato', () => {
+  const policy = { name: 'p', conditions: { workflow_path: { include: ['.github/workflows/a.yml'] } }, rules: [{ type: 'restrict_action_events', parameters: { allowed_events: ['pull_request_target', 'workflow_run'] } }] };
+  const workflows = [
+    { file: '.github/workflows/a.yml', text: 'on:\n  pull_request_target:\n  schedule:\n    - cron: "0 * * * *"\n' },
+    { file: '.github/workflows/b.yml', text: 'on:\n  pull_request_target:\n    types: [edited]\n' },
+    { file: '.github/workflows/c.yml', text: "on: push\njobs:\n  x:\n    if: github.repository == 'old-owner/frontaliere-articles'\n" },
+  ];
+  const found = inspectWorkflows({ workflows, policies: [policy], oldOwner: 'old-owner' });
+  assert.deepEqual(found.uncoveredPullRequestTarget, ['.github/workflows/b.yml']);
+  assert.deepEqual(found.blockedEvents, [{ file: '.github/workflows/a.yml', events: ['schedule'] }]);
+  assert.deepEqual(found.ownerReferences, ['.github/workflows/c.yml']);
+  assert.deepEqual(found.requiredMissing, ['translate-pending.yml']);
+  const clean = inspectWorkflows({ workflows: [{ file: '.github/workflows/translate-pending.yml', text: 'on: workflow_dispatch\n' }], policies: [policy] });
+  assert.deepEqual([clean.uncoveredPullRequestTarget, clean.blockedEvents, clean.requiredMissing, clean.ownerReferences], [[], [], [], []]);
+});
+
+test('apply: secret scanning solo rilevazione su corpus e shard, push protection intatta, secondo giro senza scritture', () => {
+  const world = prepared();
+  assert.equal(bootstrap(world, ['--apply']).status, EXIT.OK);
+  const after = state(world).repos;
+  const created = Object.entries(after).filter(([name]) => name.startsWith(`${NEW_OWNER}/`));
+  assert.equal(created.length, 11);
+  for (const [name, repo] of created) {
+    if (/frontaliere-articles$|frontaliere-articoli(frontaliere|svizzera)-/.test(name)) {
+      assert.equal(repo.security_and_analysis.secret_scanning.status, 'enabled', name);
+    } else {
+      assert.equal(repo.security_and_analysis.secret_scanning.status, 'disabled', name);
+    }
+    assert.equal(repo.security_and_analysis.secret_scanning_push_protection.status, 'disabled', `${name}: push protection non toccata`);
+  }
+  const patches = calls(world).filter((call) => call.method === 'PATCH' && call.body?.security_and_analysis);
+  assert.equal(patches.length, 9);
+  for (const patch of patches) assert.deepEqual(patch.body, { security_and_analysis: { secret_scanning: { status: 'enabled' } } });
+  writeFileSync(world.logPath, '');
+  assert.equal(bootstrap(world, ['--apply']).status, EXIT.OK);
+  assert.deepEqual(mutations(calls(world).filter((call) => call.path.startsWith('repos/'))).filter((call) => call.body?.security_and_analysis), []);
+});
+
+test('apply: quota REST del PAT letta prima di scrivere; sotto soglia si ferma (3) senza mutazioni', () => {
+  const world = prepared();
+  const seeded = state(world);
+  seeded.rateLimit = { limit: 5000, remaining: 12, reset: 1796000000 };
+  writeFileSync(world.statePath, JSON.stringify(seeded));
+  const low = bootstrap(world, ['--apply', '--only', 'frontaliere-articles']);
+  assert.equal(low.status, EXIT.PREREQUISITE, low.stdout + low.stderr);
+  assert.match(low.stdout, /quota REST del PAT: 12\/5000/);
+  assert.match(low.stdout, /al PAT restano 12 richieste \(soglia 500\)/);
+  assert.deepEqual(mutations(calls(world)), []);
+  const forced = bootstrap(world, ['--apply', '--only', 'frontaliere-articles', '--min-quota', '5']);
+  assert.equal(forced.status, EXIT.OK, forced.stdout + forced.stderr);
+  const healthy = prepared();
+  assert.match(bootstrap(healthy, ['--apply', '--only', 'frontaliere-articles']).stdout, /quota REST del PAT: 5000\/5000/);
+});
+
+test('verifica-workflow: un workflow PRT senza policy e un richiesto mancante fanno fallire il passo, con la causa', () => {
+  const world = makeWorld();
+  writeFileSync(join(world.work, '.github', 'workflows', 'nuovo-prt.yml'), 'name: n\non:\n  pull_request_target:\n    types: [opened]\n');
+  world.git(world.work, 'rm', '-q', '.github/workflows/translate-pending.yml');
+  world.git(world.work, 'add', '.');
+  world.git(world.work, 'commit', '-q', '-m', 'prt senza policy');
+  world.git(world.work, 'push', '-q', join(world.remotes, OLD_OWNER, 'frontaliere-articles.git'), 'main');
+  takeBackup(world);
+  writeIdentity(world);
+  writeFileSync(world.logPath, '');
+  const plan = bootstrap(world, ['--only', 'frontaliere-articles']);
+  assert.match(plan.stdout, /nuovo-prt\.yml usa pull_request_target senza una policy Actions/);
+  assert.match(plan.stdout, /translate-pending\.yml manca da \.github\/workflows di main/);
+  const applied = bootstrap(world, ['--apply', '--only', 'frontaliere-articles']);
+  assert.equal(applied.status, EXIT.PARTIAL, applied.stdout + applied.stderr);
+  assert.match(applied.stdout, /verifica-workflow: failed .*nuovo-prt\.yml usa pull_request_target/);
 });
