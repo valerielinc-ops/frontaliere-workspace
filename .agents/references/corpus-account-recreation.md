@@ -75,10 +75,10 @@ Tempi stimati per un account di dimensioni attuali (1,4 GiB, 458 branch).
 | 2 | proprietario | Salvare il PAT in Remote Config, namespace `firebase-server`, chiave `GITHUB_PAT_<OWNER MAIUSCOLO, - → _>` (es. `GITHUB_PAT_CONSOLATOLIECHTENSTEIN_ART`). Mai in un file, mai in chat | 5 min |
 | 3 | agente | `bin/corpus-account-bootstrap --owner <nuovo>`: leggere il piano (dry-run), controllare mirror ed esportazione | 5 min |
 | 4 | agente (owner del terminale) | `bin/corpus-account-bootstrap --owner <nuovo> --apply` (vedi sotto) | 20-60 min, quasi tutto il push |
-| 5 | proprietario | GitHub App `frontaliere-automation` e secret `APP_ID`/`APP_PRIVATE_KEY` (sezione 4a) | 10 min |
+| 5 | proprietario | GitHub App `frontaliere-automation`: installazione, permessi accettati, secret `APP_ID`/`APP_PRIVATE_KEY` solo con `--body-file`, conio verificato nel log, poi `rm -P` della `.pem` (sezione 4a) | 15 min |
 | 6 | proprietario | Provider WIF GCP: aggiornare la condizione (comandi stampati dal bootstrap, sezione 2) | 10 min |
 | 7 | agente | PR di codice dalla checklist (sezione 3), in parallelo tra loro | 2-4 h con review |
-| 8 | proprietario/agente | `CODEX_AUTH_JSON` (4b), deploy key degli shard (4c), webhook (4d) | 30 min |
+| 8 | proprietario/agente | `CODEX_AUTH_JSON` (4b), deploy key degli shard (4c), webhook (4d), secret scanning (4e) | 30 min |
 | 9 | agente | Verifica (sezione 5), poi `--apply --enable-actions`: policy, registrazione dei workflow, daily brief spento (sezione 1b) | 30 min |
 
 ### Il bootstrap
@@ -140,11 +140,46 @@ bin/corpus-account-bootstrap --owner nuovo-owner --apply
   regola `restrict_action_events` con `pull_request_target`,
   `pull_request_review`, `workflow_run`, `workflow_call`; id 24008 sul corpus
   del 2026-12-05). E' una `POST repos/<owner>/<repo>/actions/policies` con
-  `X-GitHub-Api-Version: 2026-03-10`, idempotente per nome. Prova a mano
-  (dal coordinatore del nuovo owner il body va in un file, non da stdin):
-  `gh api -X POST repos/<owner>/<repo>/actions/policies -H 'X-GitHub-Api-Version: 2026-03-10' --input policy.json`.
+  `X-GitHub-Api-Version: 2026-03-10`, idempotente per nome; il body va sempre
+  in un file (`--input /percorso/assoluto/policy.json`, il client del bootstrap
+  usa un file 0600 temporaneo), mai `--input -`: il coordinatore non inoltra lo
+  stdin e GitHub risponde 422 «data cannot be null». Prova a mano:
+  `gh api -X POST repos/<owner>/<repo>/actions/policies -H 'X-GitHub-Api-Version: 2026-03-10' --input /tmp/policy.json`.
   Verifica: `gh api -X GET repos/<owner>/<repo>/actions/policies -H 'X-GitHub-Api-Version: 2026-03-10'`
   elenca il nome, `enforcement: active`.
+  **La policy e' una allowlist per i path che nomina**: un evento non elencato
+  smette di partire. Non copre un workflow PRT nuovo o rinominato (parte in
+  `startup_failure` senza job, annotation «Event 'pull_request_target' is not
+  allowed to trigger Actions workflows», leggibile solo nella UI) e non segue un
+  trigger aggiunto a un workflow gia' coperto. Per questo il passo
+  `verifica-workflow` legge `.github/workflows` di `main` del mirror (nessuna
+  rete, anche nel dry-run) e FALLISCE nominando: i workflow con
+  `pull_request_target` fuori da ogni policy, gli eventi dichiarati ma non
+  consentiti, `translate-pending.yml` assente. Rimedio: aggiungere path o evento
+  a `PULL_REQUEST_TARGET_POLICY` in `bin/corpus-account-lib.mjs` (o alla policy
+  esportata) e rilanciare. Il sito ha una policy sua (id 24007 al 2026-12-05:
+  `pr-collision-detector`, `cleanup-pr-caches`, `retry-code-check-after-body-edit`;
+  eventi PRT, schedule, workflow_dispatch, workflow_run) e non fa parte del kit:
+  se si ricrea anche l'account del sito, la POST e' la stessa. I repo privati e
+  gli shard non ne hanno bisogno; la root non ha workflow PRT.
+* Secret scanning: passo `secret-scanning`, su `frontaliere-articles` e sugli 8
+  shard `frontaliere-articoli{frontaliere,svizzera}-{it,de,fr,en}`. Su un
+  account nuovo e' spento (era cosi' il 2026-12-05) e il workflow
+  `secret-scanning-sweep` del sito resta rosso («9 non monitorabili»). Il
+  bootstrap legge `security_and_analysis.secret_scanning.status` e, solo se non
+  e' `enabled`, fa `PATCH repos/<owner>/<repo>` con
+  `security_and_analysis[secret_scanning][status]=enabled`. NON tocca la push
+  protection (`secret_scanning_push_protection`): resta spenta perche' puo'
+  respingere i push degli shard, che contengono pagine generate. Dopo
+  l'abilitazione la prima sweep puo' mostrare alert storici aperti; lanciala con
+  `gh workflow run secret-scanning-sweep.yml --repo valerielinc-ops/frontaliere-si-o-no`.
+  Se il PAT non vede `security_and_analysis` (non admin) il passo e' `skipped`
+  con la causa.
+* Quota: con `--apply` il bootstrap legge `rate_limit` (gratuito) subito dopo
+  aver validato il PAT, stampa `remaining/limit` e il reset, e si ferma con
+  codice 3 se restano meno di `--min-quota` richieste (default 500; una
+  ricreazione completa ne usa circa 300, stima non misurata). Un errore «rate limit» in un passo
+  porta il rimando alla stessa diagnosi; il giro riprende dove si era fermato.
 * Se un push rifiuta (storia divergente, scope `workflow` mancante al PAT), il
   passo fallisce con l'errore di git e il bootstrap prosegue sugli altri repo;
   si corregge la causa e si rilancia.
@@ -157,7 +192,29 @@ bin/corpus-account-bootstrap --owner nuovo-owner --apply
   quando presente). Rimedio: un nuovo push su `main` che tocca quei file li
   registra; poi rilanciare. Verifica manuale:
   `gh api -X GET 'repos/<owner>/frontaliere-articles/actions/workflows?per_page=100' --jq '.total_count'`
-  uguale al numero di file in `.github/workflows` (110 il 2026-12-05).
+  uguale al numero di file in `.github/workflows` di `main` (117 il 2026-12-05;
+  il numero giusto e' quello dei file, non una costante). Il passo stampa
+  «N registrati, M file di main». Controlla anche che
+  `gh api -X GET repos/<owner>/frontaliere-articles/actions/workflows/translate-pending.yml --jq .state`
+  risponda `active`: `translate-pending.yml` e' `identical` (nasce nel sito,
+  `.github/corpus-workflows/`, e scende col trasporto `sync-crawler-workflows-to-corpus`),
+  il 2026-12-05 mancava e la traduzione era ferma; `verifica-workflow` e `workflow`
+  lo nominano (assente da `main`, o non registrato). Ogni workflow appena
+  registrato diventa schedulabile: leggi prima i cron dei sette che mancavano
+  (es. `rewire-contract-watch`, `27 */6`).
+* Workflow che si scaricano da soli un runtime in `runner.temp`
+  (`translate-queue-recovery-watchdog`, `translate-queue-recovery`): non devono
+  importare `scripts/lib/*` (il 2026-12-05 `../lib/corpus-repository.mjs` non si
+  risolveva: `ERR_MODULE_NOT_FOUND`, watchdog rosso). L'osservatore e' in
+  `frontaliere-articles/generator/tests/translate-queue-recovery.test.mjs` («i tre
+  runtime scaricati importano solo `node:*` o fratelli scaricati»): lancialo
+  dal checkout del corpus dopo il push iniziale e dopo ogni PR che tocca quei file.
+  Dopo una ricreazione i workflow con guardia `github.repository == '<owner>/frontaliere-articles'`
+  (15 file al 2026-12-06) saltano in silenzio finche' non cambia l'owner: il
+  bootstrap li conta nel passo `verifica-workflow`. Il ri-pin dei workflow
+  per id numerico (`TARGET_WORKFLOW_ID` in `translate-queue-recovery.mjs`)
+  va aggiornato con l'id nuovo dopo la registrazione, altrimenti le run sono
+  `wrong_workflow` (fail-closed).
 * Poi spegne `generate-daily-brief.yml` (`gh workflow disable`, qui
   `PUT .../actions/workflows/generate-daily-brief.yml/disable`): il daily brief
   e' bloccato dal proprietario dal 2026-10-25. Non riattivarlo, e non cambiare
@@ -231,41 +288,87 @@ sorgente.
   oppure, a mano, il dispatch del workflow con `force=true` e `targets`
   = `valerielinc-ops/frontaliere-si-o-no <nuovo>/frontaliere-articles`. Non si
   legge ne' si copia il valore.
-* **4a. `APP_ID`, `APP_PRIVATE_KEY`** (proprietario). L'App
-  `frontaliere-automation` (id 4131376, owner `valerielinc-ops`, pubblica) si
-  installa sul nuovo account da `github.com/apps/frontaliere-automation`
-  (Install, solo i repo del corpus). Poi dalla pagina dell'App si genera una
-  chiave privata (file `.pem`) e:
-  `gh secret set APP_ID --repo <owner>/frontaliere-articles --body 4131376`,
-  `gh secret set APP_PRIVATE_KEY --repo <owner>/frontaliere-articles --body-file <percorso assoluto di chiave.pem, 0600>`.
-  Non usare `< file`: il coordinatore non inoltra lo stdin e il secret resta
-  vuoto; verifica nel log della prima run che la variabile compaia come `***`.
-  Il `.pem` si cancella subito dopo l'uso (`rm -P`) e non entra mai in un
-  repo o in chat. Verifica (solo nomi):
-  `gh api repos/<owner>/frontaliere-articles/actions/secrets --jq '.secrets[].name'`
-  elenca `APP_ID` e `APP_PRIVATE_KEY`; poi una run che usa l'App (per
-  esempio `enable-native-automerge.yml` su una PR) non da' errori di token.
+* **4a. App `frontaliere-automation`: `APP_ID`, `APP_PRIVATE_KEY`** (proprietario;
+  id 4131376, owner `valerielinc-ops`, pubblica). Senza il token dell'App il
+  post-review/enable del corpus non arruola le PR nell'auto-merge e si ripiega
+  su sweep e PAT, piu' lenti. In ordine:
+  1. **Installazione sul nuovo account**: `github.com/apps/frontaliere-automation`,
+     «Install», sull'account nuovo, solo i repo del corpus. E' un passo distinto
+     dal secret: una chiave valida di un'App non installata sul repo non conia nulla.
+  2. **Permessi**: in `github.com/settings/installations` (account nuovo) >
+     Configure, accettare l'eventuale richiesta di permessi in attesa. Servono
+     scrittura su contents, pull requests, workflows e actions. Un'installazione
+     con permessi in attesa conia comunque un token, ma senza `workflows: write`
+     (o senza data-refresh): il conio lo dice con un `::warning::` nel log.
+  3. **Chiave**: dalla pagina dell'App si genera UNA chiave privata (`.pem`),
+     dal proprietario nella UI. Il `.pem` sta in un file 0600 con percorso
+     assoluto, fuori da ogni repo.
+  4. **Secret, SOLO con `--body-file`**:
+     `gh secret set APP_ID --repo <owner>/frontaliere-articles --body 4131376`,
+     `gh secret set APP_PRIVATE_KEY --repo <owner>/frontaliere-articles --body-file /percorso/assoluto/chiave.pem`.
+     Mai `< file` ne' una pipe: il coordinatore non inoltra lo stdin, il comando
+     esce 0 e il secret e' la stringa vuota (successo il 2026-12-05: la chiave
+     era gia' cancellata e ne e' servita una seconda). Dal 2026-12-05 il client
+     rifiuta lo stdin (exit 2), ma un flag globale come `-R` prima del
+     sottocomando lo aggira: la regola resta `--body-file`.
+  5. **Verifica nel log di una run, non nell'elenco dei secret**: dispatch di
+     `gh workflow run auto-merge-enroll-sweep.yml --repo <owner>/frontaliere-articles`
+     (parte da `main`), poi nel log dello step di conio `APP_PRIVATE_KEY: ***`
+     (con una riga vuota il secret e' vuoto) e
+     `mint-app-token: minted installation token for <owner>/frontaliere-articles (...; workflows=write; actions=write; data-refresh=write)`;
+     `APP_TOKEN_DATA_REFRESH=true` nel log del post-review. `mint-app-token:
+     APP_ID or APP_PRIVATE_KEY missing` = secret vuoto o assente; un
+     `::warning::` sui permessi = punto 2; errore di JWT/installazione = punto 1.
+  6. **Solo dopo, `rm -P` della `.pem`.** Se la verifica fallisce prima di
+     cancellarla, si corregge e si riprova con lo stesso file; dopo la
+     cancellazione serve una chiave nuova.
+  Regola di sicurezza: la chiave privata dell'App NON entra mai in un job che
+  esegue codice delle PR (da li' si coniano token per tutte le installazioni): il
+  conio resta nel job `post-review` separato e nello sweep su `main`. Verifica
+  dei soli nomi: `gh api repos/<owner>/frontaliere-articles/actions/secrets --jq '.secrets[].name'`
+  elenca `APP_ID` e `APP_PRIVATE_KEY`. Non e' nel bootstrap perche' la chiave la
+  genera solo il proprietario dalla UI e un secret non e' leggibile: nessuna
+  lettura-prima-di-scrivere possibile, quindi un secondo giro non sarebbe
+  idempotente in modo verificabile. Il bootstrap segnala solo i nomi mancanti.
+  Con la chiave appena impostata e la quota dei runner satura il job
+  post-review puo' aspettare in coda fino a 30 minuti: non e' la chiave
+  (leggere `piano/impl/AM1.md` della migrazione); se l'auto-merge non e' attivo 10
+  minuti dopo `## LGTM`, `gh pr merge <N> --auto --squash` a mano.
 * **4b. `CODEX_AUTH_JSON`**: vedi sopra.
 * **4c. Chiavi di deploy degli shard** (8 repo `frontaliere-articoli{frontaliere,svizzera}-{it,en,de,fr}`;
-  proprietario o agente con il PAT dell'owner). La parte privata e' il secret
-  del sito `SHARD_<SEZIONE>_<LINGUA>_DEPLOY_KEY`
-  (es. `SHARD_ARTICOLISVIZZERA_IT_DEPLOY_KEY`). GitHub rifiuta la stessa
-  chiave pubblica su piu' repo (422 «key is already in use»), anche se
-  l'account vecchio e' sospeso: serve una coppia nuova per shard
-  (`ssh-keygen -t ed25519 -N '' -f <tmp>/k`, pubblica con
-  `gh api -X POST repos/<owner>/<shard>/keys -f title=... -f key=... -F read_only=false`,
-  privata con `gh secret set SHARD_..._DEPLOY_KEY --repo valerielinc-ops/frontaliere-si-o-no --body-file <tmp assoluto>/k` (0600; non `< file`: il coordinatore non inoltra lo stdin e il secret resta vuoto, verifica nel log della prima run che compaia `***`),
-  poi cancellare la coppia). All'esportazione del 2026-12-05 gli shard di
-  `consolatoliechtenstein-art` non hanno chiavi (il sito scrive con il PAT dell'owner via
-  HTTPS): se ne compaiono, il bootstrap registra la parte pubblica
-  esportata, cosi' i secret `SHARD_<SEZIONE>_<LINGUA>_DEPLOY_KEY` del sito (la
-  parte privata) continuano a funzionare. GitHub accetta una chiave pubblica
-  su un solo repo: se l'account vecchio esiste ancora (sospeso) risponde
-  422 «key is already in use»; in quel caso generare una coppia nuova per
-  shard (`ssh-keygen -t ed25519`), aggiungere la pubblica al repo, aggiornare il
-  secret del sito con `gh secret set --repo valerielinc-ops/frontaliere-si-o-no`.
-  Verifica: `gh api repos/<owner>/<shard>/keys --jq '.[].title'` per ogni
-  shard e un push di prova dello shard dal workflow del sito.
+  proprietario o agente con il PAT dell'owner). La parte privata e' un secret
+  del sito (`valerielinc-ops/frontaliere-si-o-no`): `SHARD_<SEZIONE>_<LINGUA>_DEPLOY_KEY`
+  (es. `SHARD_ARTICOLISVIZZERA_IT_DEPLOY_KEY`). I secret `SHARD_{URI,VAUD,VALLESE}_*`
+  degli shard che restano su `valerielinc-ops` stanno invece nell'environment
+  `shard-secrets-overflow` del sito (`--env shard-secrets-overflow`): non
+  cambiano con l'account del corpus, ma sono stati vuoti per la stessa trappola
+  (30-11 e 05-12) e il censimento qui sotto li copre.
+  * All'esportazione del 2026-12-05 gli shard di `consolatoliechtenstein-art`
+    non hanno chiavi (il sito scrive con il PAT dell'owner via HTTPS): se
+    l'esportazione ne contiene, il bootstrap registra la parte pubblica
+    esportata (passo `chiavi-deploy`), cosi' i secret privati continuano a
+    funzionare.
+  * GitHub rifiuta la stessa chiave pubblica su piu' repo (422 «key is already
+    in use»), anche se l'account vecchio e' sospeso. In quel caso serve una
+    coppia nuova per shard, in una cartella 0700 fuori dai repo:
+    `ssh-keygen -t ed25519 -N '' -f /tmp/<cartella>/k` (pubblica `k.pub`,
+    privata `k`);
+    pubblica: `gh api -X POST repos/<owner>/<shard>/keys -f title=<titolo> -f key="$(cat /tmp/<cartella>/k.pub)" -F read_only=false`
+    (e' un `-f`, non uno stdin);
+    privata: `gh secret set SHARD_<SEZIONE>_<LINGUA>_DEPLOY_KEY --repo valerielinc-ops/frontaliere-si-o-no --body-file /tmp/<cartella>/k`
+    (percorso assoluto, file 0600; mai `< file`).
+  * **Verifica prima di cancellare qualsiasi chiave sorgente**: nel log di una
+    `deploy-publish` del sito (la run grande) conta, per ogni nome di
+    `gh secret list`, le righe `NAME: ***` (valorizzato) e quelle `NAME: ` vuote
+    (secret vuoto, come l'`APP_PRIVATE_KEY` del 2026-12-05); le 20 chiavi
+    (8 `SHARD_ARTICOLI*` + 12 uri/vaud/vallese) devono essere tutte `***`.
+    Poi `gh api repos/<owner>/<shard>/keys --jq '.[].title'` per ogni shard e un
+    push di prova dello shard dal workflow. Solo allora `rm -P` delle coppie
+    generate e della cartella. Se uno shard e' ancora vuoto: lo shard riceve
+    i push col PAT di riserva e nessun errore evidente.
+  * Non e' nel bootstrap perche' scrive secret del sito e la lettura non e'
+    possibile (stessa ragione di 4a): il bootstrap registra le chiavi
+    esportate e basta.
 * **4d. Webhook del corpus** (lo crea il bootstrap, passo `webhook`, se
   `FRONTALIERE_GH_WEBHOOK_SECRET` e' nell'ambiente: `source bin/rc-env.sh`).
   Punta a `https://gh-default.frontaliereticino.ch/github/webhook`, stesso
@@ -273,7 +376,15 @@ sorgente.
   del nuovo owner in `config/github-event-routing.json` (root) e
   `bin/github-coordinator-release deploy`. Verifica: consegne 2xx in
   `gh api repos/<owner>/frontaliere-articles/hooks/<id>/deliveries --jq '.[0].status_code'`
-  e `webhookEvents` > 0 in `bin/gh-frontaliere status`.
+  e `webhookEvents` > 0 in `bin/gh-frontaliere status`. Il bootstrap controlla
+  solo URL, eventi e stato: se il webhook c'e' gia' (stesso URL) non lo
+  ricrea e non riscrive il secret, che non e' leggibile; con un secret sbagliato
+  le consegne danno 401 nelle `deliveries`, e allora si ricrea il webhook.
+* **4e. Secret scanning** (lo abilita il bootstrap, passo `secret-scanning`,
+  vedi sezione 1: solo la rilevazione, push protection spenta). Verifica:
+  `gh api -X GET repos/<owner>/frontaliere-articles --jq '.security_and_analysis.secret_scanning.status'`
+  = `enabled` su corpus e 8 shard; il workflow `secret-scanning-sweep` del sito
+  smette di essere rosso dopo la prima run.
 * Qualsiasi altro secret: nessuna sorgente nota, il valore non e' mai stato
   esportato; va reinserito dal proprietario dalla sua fonte originale.
 
@@ -289,6 +400,31 @@ gh api -X GET repos/<nuovo>/frontaliere-articles --jq '.default_branch'   # main
 ```
 
 Poi `bin/corpus-account-bootstrap --owner <nuovo> --apply --enable-actions`.
+
+Controlli del 2026-12-05 da ripetere dopo `--enable-actions`: workflow registrati
+uguali ai file di `main` (117) e `translate-pending.yml` `active`; policy Actions
+presente con `enforcement: active`; run con `pull_request_target` (per esempio
+`enable-native-automerge`) che partono con job invece di `startup_failure`;
+conio dell'App nel log (4a); `roles/datastore.user` sul service account CI
+(sezione 2); 20 deploy key `***` (4c); secret scanning `enabled` (4e).
+
+### Quota del PAT (diagnosi dei 403)
+
+* Il PAT dell'owner ha **5.000 richieste REST l'ora**, ed e' la stessa quota
+  della CI del corpus: `bin/gh-consolato` e il bootstrap la consumano.
+* Con dei 403 sul corpus: prima `bin/gh-consolato api rate_limit` (gratuito,
+  guarda `remaining` e `reset`). `remaining=0` e' quota esaurita, non
+  sospensione ne' token rotto; il messaggio 403 «suspended» e' un'altra cosa.
+* Per un job critico fallito: `gh run rerun --failed` dopo il reset.
+* Un consumo costante sopra 100 richieste al minuto e' quasi sempre un ciclo
+  di attesa moltiplicato per la concorrenza. Il 2026-12-05 la quota si
+  esauriva ogni ora (circa 6.500/h di domanda) soprattutto per `watchPublisherRun`
+  (`scripts/ci/cover-publisher-drain.mjs`): un `gh run view` ogni 2 s, per 2-3
+  sezioni, per 15 minuti, contro publisher sempre in coda (corpus #165: backoff
+  30-120 s, da 137-175 a 20-40 richieste/min). Cercalo nei workflow (`sleep`/`setTimeout`
+  piccoli attorno a `gh`) e misura per fase la serie `RATE_LIMIT_BUDGET` dei log
+  prima di spostare identita' o aggiungere tetti. Dettagli:
+  `piano/impl/QP1.md` e `QP2.md` della migrazione.
 
 Criteri di chiusura (stessi della migrazione 2026-12):
 

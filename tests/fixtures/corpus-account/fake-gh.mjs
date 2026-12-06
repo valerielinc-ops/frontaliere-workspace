@@ -23,8 +23,12 @@ if (apiIndex < 0) { process.stderr.write('fake-gh: solo `api`\n'); process.exit(
 const method = args[apiIndex + 2];
 let path = args[apiIndex + 3];
 let body = null;
-if (args.includes('--input')) {
-  const text = readFileSync(0, 'utf8');
+const inputIndex = args.indexOf('--input');
+if (inputIndex >= 0) {
+  // Come il coordinatore: lo stdin non arriva; il body si legge solo da un file (`--input <file>`).
+  const source = args[inputIndex + 1];
+  if (source === '-') { process.stderr.write('gh: --input - non inoltrato dal coordinatore (data cannot be null)\n'); process.exit(1); }
+  const text = readFileSync(source, 'utf8');
   body = text ? JSON.parse(text) : null;
 }
 
@@ -53,6 +57,10 @@ const parts = route.split('/');
 const list = (items, key) => { const out = page > 1 ? [] : items; return key ? { total_count: out.length, [key]: out } : out; };
 
 if (route === 'user') reply(200, { login, type: 'User' });
+if (route === 'rate_limit') {
+  const core = state.rateLimit || { limit: 5000, remaining: 5000, reset: 1796000000 };
+  reply(200, { resources: { core } });
+}
 if (route === 'user/repository_invitations') {
   if (method === 'GET') reply(200, list(state.invitations.filter((item) => item.invitee === login)));
 }
@@ -79,6 +87,7 @@ if (match && method === 'POST') {
     full_name: full, private: Boolean(body.private), default_branch: 'main', description: null, homepage: null, topics: [],
     allow_auto_merge: false, delete_branch_on_merge: false, allow_squash_merge: true, allow_merge_commit: true, allow_rebase_merge: true,
     has_issues: true, has_projects: true, has_wiki: true,
+    security_and_analysis: { secret_scanning: { status: 'disabled' }, secret_scanning_push_protection: { status: 'disabled' } },
     pages: null, actions: { permissions: { enabled: true, allowed_actions: 'all' }, workflow: { default_workflow_permissions: 'read', can_approve_pull_request_reviews: false } },
     variables: [], secrets: [], labels: [{ name: 'bug', color: 'd73a4a', description: 'default' }], hooks: [], rulesets: [], collaborators: {}, keys: [],
   };
@@ -105,7 +114,16 @@ if (rest === '') {
   if (method === 'GET') {
     reply(200, { ...repo, visibility: repo.private ? 'private' : 'public', size: 1, pushed_at: '2026-12-05T00:00:00Z', secretLeak: undefined });
   }
-  if (method === 'PATCH') { Object.assign(repo, body); reply(200, repo); }
+  if (method === 'PATCH') {
+    const { security_and_analysis: analysis, ...plain } = body;
+    Object.assign(repo, plain);
+    if (analysis) {
+      if (repo.private) reply(422, 'Secret scanning is not available for this repository');
+      repo.security_and_analysis ||= {};
+      for (const [feature, value] of Object.entries(analysis)) repo.security_and_analysis[feature] = { ...repo.security_and_analysis[feature], ...value };
+    }
+    reply(200, repo);
+  }
 }
 if (rest === 'topics') {
   if (method === 'GET') reply(200, { names: repo.topics });
