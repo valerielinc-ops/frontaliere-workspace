@@ -96,7 +96,6 @@ function listRepositories(workspaceRoot) {
     workspaceRoot,
     join(workspaceRoot, 'frontaliere-si-o-no'),
     join(workspaceRoot, 'frontaliere-articles'),
-    join(workspaceRoot, 'frontaliere-reddit-devvit'),
   ];
 }
 

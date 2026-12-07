@@ -177,7 +177,7 @@ test('reaper rimuove solo tmp_pack/tmp_idx vecchi e non aperti, nel dry-run non 
     const workspace = join(dir, 'workspace');
     const common = join(dir, 'common-git');
     const packDir = join(common, 'objects', 'pack');
-    for (const path of [workspace, join(workspace, 'frontaliere-si-o-no'), join(workspace, 'frontaliere-articles'), join(workspace, 'frontaliere-reddit-devvit'), packDir]) {
+    for (const path of [workspace, join(workspace, 'frontaliere-si-o-no'), join(workspace, 'frontaliere-articles'), packDir]) {
       mkdirSync(path, { recursive: true });
     }
     const old = join(packDir, 'tmp_pack_abandoned');

@@ -30,10 +30,22 @@ function today() {
 
 test('l\'inventario ha 11 repo con shard in sola lettura', () => {
   const repos = inventory({ owner: 'x' });
-  assert.equal(repos.length, 11);
+  assert.deepEqual(repos.map((repo) => repo.name), [
+    'frontaliere-articles',
+    'frontaliere-articolifrontaliere-it',
+    'frontaliere-articolifrontaliere-en',
+    'frontaliere-articolifrontaliere-de',
+    'frontaliere-articolifrontaliere-fr',
+    'frontaliere-articolisvizzera-it',
+    'frontaliere-articolisvizzera-en',
+    'frontaliere-articolisvizzera-de',
+    'frontaliere-articolisvizzera-fr',
+    'frontaliere-actions-parity',
+    'frontaliere-editorial-pages-staging',
+  ]);
   assert.equal(repos.filter((repo) => repo.kind === 'shard').length, 8);
   assert.ok(repos.filter((repo) => repo.kind === 'shard').every((repo) => repo.access === 'pull'));
-  assert.ok(!repos.some((repo) => repo.name === 'frontaliere-reddit-devvit'));
+  assert.equal(repos.filter((repo) => repo.private).length, 0);
   assert.equal(deployKeySecretName('frontaliere-articolisvizzera-de'), 'SHARD_ARTICOLISVIZZERA_DE_DEPLOY_KEY');
   assert.equal(deployKeySecretName('frontaliere-articles'), null);
 });
@@ -86,7 +98,7 @@ test('primo giro: mirror completi (anche refs/pull), impostazioni senza segreti,
 
 test('il mirror di un repo uscito dall\'inventario non viene toccato dal backup', () => {
   const world = newWorld();
-  const orphan = join(world.mirrorRoot, 'frontaliere-reddit-devvit.git');
+  const orphan = join(world.mirrorRoot, 'legacy-removed-repo.git');
   mkdirSync(orphan, { recursive: true });
   writeFileSync(join(orphan, 'HEAD'), 'ref: refs/heads/main\n');
   const result = backup(world, ['--only', 'frontaliere-articles']);

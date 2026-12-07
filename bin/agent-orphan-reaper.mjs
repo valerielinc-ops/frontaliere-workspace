@@ -197,7 +197,6 @@ function commonPackDirectories({ workspaceRoot, gitBin, runCommand, exists = exi
     workspaceRoot,
     join(workspaceRoot, 'frontaliere-si-o-no'),
     join(workspaceRoot, 'frontaliere-articles'),
-    join(workspaceRoot, 'frontaliere-reddit-devvit'),
   ];
   const directories = new Set();
   for (const repo of repositories) {
