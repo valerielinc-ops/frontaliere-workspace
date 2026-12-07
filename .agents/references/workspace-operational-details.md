@@ -75,7 +75,7 @@ I percorsi di questo documento sono relativi alla root, quindi
 | `frontaliere-si-o-no/` | `valerielinc-ops/frontaliere-si-o-no` | Il sito + la SPA (stack e conteggi in `package.json`/`.github/workflows`). |
 | `frontaliere-articles/` | `consolatoliechtenstein-art/frontaliere-articles` | Copia mirrorata del corpus + engine, che pubblica la superficie dati. Vedi la sezione sotto: e' un mirror, non l'originale. |
 
-2026-12-05: l'applicazione Reddit è stata dismessa per decisione del
+2026-12-05: l'app di pubblicazione social è stata dismessa per decisione del
 proprietario dopo il rifiuto del dominio personalizzato. Il repository associato
 è stato eliminato e non fa parte dei sistemi operativi attuali.
 
