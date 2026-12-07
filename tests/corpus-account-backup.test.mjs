@@ -45,7 +45,7 @@ test('l\'inventario ha 11 repo con shard in sola lettura', () => {
   ]);
   assert.equal(repos.filter((repo) => repo.kind === 'shard').length, 8);
   assert.ok(repos.filter((repo) => repo.kind === 'shard').every((repo) => repo.access === 'pull'));
-  assert.equal(repos.filter((repo) => repo.private).length, 0);
+  assert.ok(repos.every((repo) => repo.private === false));
   assert.equal(deployKeySecretName('frontaliere-articolisvizzera-de'), 'SHARD_ARTICOLISVIZZERA_DE_DEPLOY_KEY');
   assert.equal(deployKeySecretName('frontaliere-articles'), null);
 });
