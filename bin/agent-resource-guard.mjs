@@ -836,8 +836,8 @@ function remediation(classification) {
 // (`fast-worktree.sh`), poi una sessione eseguiva `git sparse-checkout
 // disable`: `config.worktree` dichiarava `core.sparseCheckout=false` e `data/`
 // e `public/` comparivano 36 s dopo la creazione. Sul clone del sito (o su un
-// suo worktree) questi comandi vengono rifiutati. Il corpus e il repo Reddit
-// sono piccoli e restano liberi.
+// suo worktree) questi comandi vengono rifiutati. Il corpus è piccolo e resta
+// libero.
 const FALSEY_GIT_BOOL = new Set(['false', 'no', 'off', '0', '']);
 const SPARSE_KEY = 'core.sparsecheckout';
 const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
