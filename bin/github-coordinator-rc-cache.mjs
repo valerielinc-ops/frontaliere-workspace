@@ -5,7 +5,7 @@
  *
  * Every launchd start used to reload Remote Config, which needs the network,
  * the service account and the corpus checkout's loader: when any of them was
- * missing the coordinator did not start at all (2026-09-17, nanako). The
+ * missing the coordinator did not start at all (2026-09-17). The
  * values the launcher loads are cached in the login keychain and reused on
  * the next start. Salvaged from root PR #97, which cached them with
  * `launchctl setenv`: that exports the owner PAT to every application launched

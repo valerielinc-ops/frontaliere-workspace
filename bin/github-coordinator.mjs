@@ -698,7 +698,7 @@ async function reclaimUnsupervisedOwner({ identity, socket, record, describeOwne
 }
 
 // Under launchd KeepAlive, returning while another live process owns the lock
-// exits 0 and is respawned every ThrottleInterval: 4,123 respawns on nanako,
+// exits 0 and is respawned every ThrottleInterval: 4,123 respawns observed,
 // each one reloading Remote Config, while a copy started outside launchd kept
 // the socket. The supervised process waits instead and claims the lock as soon
 // as that owner is gone, so the control plane returns to launchd by itself.

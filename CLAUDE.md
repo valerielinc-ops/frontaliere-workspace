@@ -383,8 +383,7 @@ frontaliere-si-o-no/scripts/dev/fast-worktree.sh <nome> [--add <path>]
 
 L'helper è indipendente dal provider: dopo averlo eseguito, apri Codex,
 Claude, Gemini, Grok, Copilot o Antigravity nel percorso stampato. Per il
-corpus usa il suo helper sparse `frontaliere-articles/scripts/dev/fast-worktree.sh`;
-per il piccolo repo Reddit basta un linked worktree da `origin/main`.
+corpus usa il suo helper sparse `frontaliere-articles/scripts/dev/fast-worktree.sh`.
 
 I worktree condividono il `node_modules` principale: non eseguire `npm install`
 al loro interno. L'assenza di `public/` o `data/` in un worktree sparse non
@@ -395,7 +394,7 @@ Non disattivare lo sparse sul sito: `git sparse-checkout disable`,
 `git -c core.sparseCheckout=false ...` su `frontaliere-si-o-no` o su un suo
 worktree sono bloccati da `bin/agent-resource-guard.mjs` (materializzano circa
 5,5 GiB di `public/` e `data/`; il 2026-11-15 quattro worktree cosi' hanno
-riempito il disco). Il corpus e il repo Reddit non sono toccati dal blocco.
+riempito il disco). Il corpus non è toccato dal blocco.
 
 Per verificare una patch contro un base senza toccare checkout, indice o file
 stranieri usa l'indice privato di `bin/verify-patch-index.mjs`:

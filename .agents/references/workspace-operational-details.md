@@ -691,8 +691,8 @@ caricato da `bin/hook-dispatch.mjs` per Claude e Codex) rifiuta queste forme e
 nel messaggio indica le alternative: `git sparse-checkout add <path>`,
 `git show origin/main:<path>`, `git ls-tree`. Il bersaglio si ricava come per un
 comando reale: cwd, `cd` e `git -C <dir>` (path relativi compresi, e i worktree
-del sito anche fuori dalla sua cartella); il corpus e il repo Reddit restano
-liberi, un bersaglio non risolvibile non viene bloccato (il guard e' fail-open).
+del sito anche fuori dalla sua cartella); il corpus resta
+libero, un bersaglio non risolvibile non viene bloccato (il guard e' fail-open).
 Override del proprietario: `FRONTALIERE_RESOURCE_GUARD_BYPASS=1` nell'ambiente
 della sessione.
 
@@ -980,7 +980,7 @@ socket Unix in due campioni separati da almeno 30 secondi; riceve SIGTERM e,
 dopo 15 secondi, SIGKILL se il broker o un discendente è ancora vivo. MCP e
 `codex app-server` sono candidati quando restano orfani almeno due ore.
 `git fsmonitor--daemon` è candidato con PPID 1 se ha almeno 24 ore o se la
-directory di lavoro non esiste più. Nei repository root, sito, corpus e Reddit
+directory di lavoro non esiste più. Nei repository root, sito e corpus
 vengono rimossi solo `tmp_pack_*` e `tmp_idx_*` più vecchi di sei ore che
 `lsof` conferma non aperti. In `~/.codex/packages/standalone/releases` e
 `~/.codex/packages/app-server-daemon/releases`, il reaper segnala in dry-run e
