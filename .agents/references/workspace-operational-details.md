@@ -75,14 +75,9 @@ I percorsi di questo documento sono relativi alla root, quindi
 | `frontaliere-si-o-no/` | `valerielinc-ops/frontaliere-si-o-no` | Il sito + la SPA (stack e conteggi in `package.json`/`.github/workflows`). |
 | `frontaliere-articles/` | `consolatoliechtenstein-art/frontaliere-articles` | Copia mirrorata del corpus + engine, che pubblica la superficie dati. Vedi la sezione sotto: e' un mirror, non l'originale. |
 
-2026-12-05: Devvit abbandonato per decisione del proprietario (dominio
-`cdn.frontaliereticino.ch` rifiutato da Reddit, nessun dominio della allowlist
-globale adatto); repo `consolatoliechtenstein-art/frontaliere-reddit-devvit`
-cancellato, mirror in
-`~/.local/share/frontaliere/corpus-account-mirror/frontaliere-reddit-devvit.git`
-(main 730eb8f e branch `feat/scheduler-health`, impostazioni in
-`settings/20261205/`); ripristinabile da GitHub entro 90 giorni o dal mirror.
-La cartella locale `frontaliere-reddit-devvit/` resta sul disco (gitignorata).
+2026-12-05: l'applicazione Reddit è stata dismessa per decisione del
+proprietario dopo il rifiuto del dominio personalizzato. Il repository associato
+è stato eliminato e non fa parte dei sistemi operativi attuali.
 
 Su **questa** macchina il clone del sito e' **completo**, non shallow: 94.023 commit
 di storia, `.git` da 15 GB (misurato il 2026-08-18). Questo cambia in meglio diverse

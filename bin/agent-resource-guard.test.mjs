@@ -532,7 +532,7 @@ function withWorkspace(fn) {
     const repos = {
       site: path.join(workspace, 'frontaliere-si-o-no'),
       corpus: path.join(workspace, 'frontaliere-articles'),
-      reddit: path.join(workspace, 'frontaliere-reddit-devvit'),
+      archived: path.join(workspace, 'legacy-app'),
     };
     for (const repo of Object.values(repos)) {
       mkdirSync(repo, { recursive: true });
@@ -613,8 +613,8 @@ test('segue git -C, cd e i path relativi per trovare il repo bersaglio', () => w
   assert.equal(decide(ctx, 'cd ../frontaliere-articles && git sparse-checkout disable', ctx.site), undefined);
 }));
 
-test('consente gli stessi comandi nel corpus e nel repo Reddit', () => withWorkspace((ctx) => {
-  for (const cwd of [ctx.corpus, ctx.reddit, ctx.corpusWorktree, ctx.workspace]) {
+test('consente gli stessi comandi nel corpus e nel repo archiviato', () => withWorkspace((ctx) => {
+  for (const cwd of [ctx.corpus, ctx.archived, ctx.corpusWorktree, ctx.workspace]) {
     for (const command of ['git sparse-checkout disable', 'git config --worktree core.sparseCheckout false', 'git -c core.sparseCheckout=false checkout main']) {
       assert.equal(decide(ctx, command, cwd), undefined, `${command} in ${cwd}`);
     }
@@ -678,7 +678,7 @@ test('consente i sotto-path, il profilo di fast-worktree e lo stesso comando fuo
   ]) {
     assert.equal(decide(ctx, command, ctx.site), undefined, command);
   }
-  for (const cwd of [ctx.corpus, ctx.corpusWorktree, ctx.reddit]) {
+  for (const cwd of [ctx.corpus, ctx.corpusWorktree, ctx.archived]) {
     assert.equal(decide(ctx, 'git sparse-checkout add data', cwd), undefined, cwd);
   }
 }));
@@ -705,7 +705,7 @@ test('guardPre rifiuta il comando nel sito, lo ammette nel corpus e rispetta il 
   assert.ok(readFileSync(path.join(runtime, 'commands.jsonl'), 'utf8').includes('command_blocked'));
   assert.equal(guardPre(info('git sparse-checkout add docs', ctx.siteWorktree), ctx.workspace).allowed, true);
   assert.equal(guardPre(info('git sparse-checkout disable', ctx.corpusWorktree), ctx.workspace).allowed, true);
-  assert.equal(guardPre(info('git sparse-checkout disable', ctx.reddit), ctx.workspace).allowed, true);
+  assert.equal(guardPre(info('git sparse-checkout disable', ctx.archived), ctx.workspace).allowed, true);
   process.env.FRONTALIERE_RESOURCE_GUARD_BYPASS = '1';
   assert.equal(guardPre(info('git sparse-checkout disable', ctx.siteWorktree), ctx.workspace).allowed, true);
 }))));

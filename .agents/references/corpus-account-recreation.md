@@ -45,9 +45,8 @@ bin/corpus-account-backup run --dry-run  # il piano senza toccare nulla
   conditions e rules), elenco dei workflow registrati con il loro stato
   (`workflows`), variabili (nome e valore), NOMI dei secret, label, webhook
   (mai il secret), ruleset, collaboratori, chiavi di deploy (parte pubblica).
-  Nessun valore di secret viene mai letto. Il repo Devvit non fa piu' parte del
-  kit (cancellato il 2026-12-05 per decisione del proprietario); il suo mirror
-  nella cartella e' un residuo storico e il bootstrap lo ignora.
+  Nessun valore di secret viene mai letto. I mirror fuori inventario restano
+  intatti; il bootstrap non li legge né li elimina.
 * Quota: 3 letture con l'identita' `default` e 8 con
   `bin/gh-frontaliere --identity <owner>` per repo, cioe' meno di 100 chiamate
   al giorno. La quota dell'owner e' quella della CI del corpus.
