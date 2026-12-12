@@ -4376,12 +4376,14 @@ function cliApiInvocation(args, cwd = null) {
   // file (483 of 485 `gh api graphql` jobs queued behind the write lane). A
   // source that cannot be read (stdin, missing file) stays a mutation.
   let inspectableQuery = null;
-  if (typeof query === 'string' && query.startsWith('@')) {
-    inspectableQuery = graphqlDocumentFromFile(query.slice(1), cwd);
-  } else if (typeof query === 'string') {
-    inspectableQuery = query;
-  } else if (inputFile !== null) {
-    inspectableQuery = graphqlDocumentFromFile(inputFile, cwd, { json: true });
+  if (graphql) {
+    if (typeof query === 'string' && query.startsWith('@')) {
+      inspectableQuery = graphqlDocumentFromFile(query.slice(1), cwd);
+    } else if (typeof query === 'string') {
+      inspectableQuery = query;
+    } else if (inputFile !== null) {
+      inspectableQuery = graphqlDocumentFromFile(inputFile, cwd, { json: true });
+    }
   }
   return { parsed: null, graphql, method: normalizedMethod, path, query: inspectableQuery };
 }
