@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 import {
   GitHubCoordinator,
+  classifyJob,
   graphqlRequestBody,
   graphqlResponseError,
   parseGhApiArguments,
@@ -141,4 +146,32 @@ test('una risposta REST con un campo errors non cambia l\'uscita', async () => {
   );
   assert.equal(result.exitCode, 0);
   assert.equal(result.stdout, `${body}\n`);
+});
+
+
+test('classifies REST --input as a mutation without opening the caller-provided document', (t) => {
+  const root = fs.mkdtempSync(path.join(tmpdir(), 'gh-coordinator-rest-input-'));
+  const input = path.join(root, 'request.json');
+  fs.writeFileSync(input, JSON.stringify({ query: 'query { viewer { login } }' }));
+  const nativeRead = fs.readFileSync;
+  let inputReads = 0;
+  fs.readFileSync = (...args) => {
+    if (args[0] === input) inputReads += 1;
+    return nativeRead(...args);
+  };
+  syncBuiltinESMExports();
+  t.after(() => {
+    fs.readFileSync = nativeRead;
+    syncBuiltinESMExports();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const rest = classifyJob({ type: 'exec', args: ['api', '-X', 'POST',
+    'repos/example/site/pulls', '--input', input], cwd: root });
+  assert.equal(rest.mutation, true);
+  assert.equal(rest.scope, 'example/site');
+  assert.equal(inputReads, 0);
+
+  const gql = classifyJob({ type: 'exec', args: ['api', 'graphql', '--input', input], cwd: root });
+  assert.equal(gql.mutation, false);
+  assert.ok(inputReads > 0);
 });
