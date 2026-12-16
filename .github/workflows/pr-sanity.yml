@@ -55,6 +55,9 @@ jobs:
       - name: Test corpus account recreation kit
         run: node --test tests/corpus-account-backup.test.mjs tests/corpus-account-bootstrap.test.mjs
 
+      - name: Test residential alten launcher
+        run: node --test tests/alten-residential.test.mjs
+
       - name: Test orphan reaper and disk sentinel
         run: node --test tests/disk-r2-reaper-sentinel.test.mjs
 
