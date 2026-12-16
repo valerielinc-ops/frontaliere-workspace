@@ -1,0 +1,427 @@
+#!/bin/bash
+
+# Fa leggere il membro crawler `alten` dal Mac del proprietario (IP residenziale)
+# e lo carica su GCS, da dove lo consuma la VM. alten.ch risponde con la
+# challenge Cloudflare a ogni IP di datacenter e lascia passare un browser vero
+# da un IP residenziale: il Mac scarica SOLO le pagine pubbliche (elenco +
+# dettagli svizzeri), il resto (parser, guardie, commit, traduzioni) resta nella
+# pipeline normale. Il fetcher e il lettore stanno nel sito:
+# scripts/residential/alten-snapshot.mjs, scripts/lib/residential-snapshot.mjs.
+#
+#   alten-residential run [--dry-run]   un giro: aggiorna il worktree dedicato,
+#                                       scarica le pagine e le carica su
+#                                       gs://frontaliere-ticino-crawler/residential/alten/
+#                                       (--dry-run: niente upload, copia in
+#                                       <runner>/dry-run)
+#   alten-residential install           prepara la configurazione gcloud isolata
+#                                       e carica il launch agent (07:30 e 19:30)
+#   alten-residential status            launch agent, ultimo log, ultima copia su GCS
+#   alten-residential uninstall         scarica e rimuove il launch agent
+#
+# Worktree dedicato: <runner>/site e' un worktree detached del sito su
+# origin/main, SPARSE (solo scripts/, build-plugins/, services/, functions/src/,
+# packages/articles/engine/ e i sei JSON di data/ che il parser legge: se ne
+# aggiunge uno nuovo il fetcher esce 1 con il nome nel log e va aggiunto qui), fuori da
+# .claude/worktrees/ cosi' i janitor degli agenti non lo toccano. Lo sparse non
+# si disattiva mai e non si esegue `npm install`: node_modules e' un link a
+# quello del checkout principale del sito.
+#
+# Credenziali: il service account del progetto, attivato una sola volta in una
+# CLOUDSDK_CONFIG isolata (~/.config/frontaliere/gcloud-residential). Nessun
+# segreto in questo file, nel plist o nel log.
+#
+# TCC: il launch agent non deve leggere ~/Documents, ~/Desktop, ~/Downloads;
+# `install` rifiuta se workspace, repo del sito o runner stanno li'.
+#
+# Il codice di uscita di `run` e' quello del fetcher (3 challenge, 4 copia
+# incompleta, 5 upload, 1 altro; 75 se un altro giro tiene il lock). Un giro
+# che fallisce non cambia nulla su GCS: latest.json si scrive solo dopo i file
+# del run. Dopo un errore generico (1, 5) c'e' UN solo ritentativo; challenge e
+# copia incompleta non si ritentano.
+
+set -u
+
+label=ch.frontaliere.alten-residential
+home_dir=${HOME:-~}
+git_bin=${AR_GIT_BIN:-git}
+launchctl_bin=${AR_LAUNCHCTL_BIN:-/bin/launchctl}
+plutil_bin=${AR_PLUTIL_BIN:-/usr/bin/plutil}
+runner_dir=${AR_RUNNER_DIR:-$home_dir/.local/share/frontaliere/residential-runner}
+site_wt="$runner_dir/site"
+gcloud_cfg=${AR_GCLOUD_CONFIG:-$home_dir/.config/frontaliere/gcloud-residential}
+sa_key=${AR_SA_KEY:-$home_dir/.config/frontaliere/sa-frontaliere-ticino.json}
+gcp_project=${AR_GCP_PROJECT:-frontaliere-ticino}
+bucket=${AR_BUCKET:-frontaliere-ticino-crawler}
+log_dir=${AR_LOG_DIR:-$home_dir/Library/Logs/frontaliere}
+log_file="$log_dir/alten-residential.log"
+agents_dir=${AR_LAUNCH_AGENTS_DIR:-$home_dir/Library/LaunchAgents}
+retry_delay_s=${AR_RETRY_DELAY_S:-300}
+lock_max_age_min=45
+max_log_lines=3000
+fetcher_rel=scripts/residential/alten-snapshot.mjs
+# Ref del sito da eseguire (AR_SITE_REF=origin/<ramo> solo per provare un ramo non ancora mergiato).
+site_ref=${AR_SITE_REF:-origin/main}
+
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 70
+
+# Radice del workspace: se lo script gira da un linked worktree della root,
+# il workspace vero e' la cartella che contiene la directory Git comune.
+resolve_workspace() {
+  local common
+  common=$("$git_bin" -C "$script_dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=''
+  if [ -n "$common" ] && [ "$(basename "$common")" = .git ]; then
+    dirname "$common"
+  else
+    CDPATH= cd -- "$script_dir/.." && pwd -P
+  fi
+}
+ws=${AR_WORKSPACE:-$(resolve_workspace)}
+site_repo=${AR_SITE_REPO:-$ws/frontaliere-si-o-no}
+
+log() {
+  /bin/mkdir -p "$log_dir" 2>/dev/null || return 0
+  printf '%s %s\n' "$(/bin/date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" >>"$log_file"
+}
+
+say() { # a video e nel log
+  printf '%s\n' "$*"
+  log "$*"
+}
+
+trim_log() {
+  [ -f "$log_file" ] || return 0
+  local lines
+  lines=$(/usr/bin/wc -l <"$log_file")
+  if [ "$lines" -gt "$max_log_lines" ]; then
+    /usr/bin/tail -n $((max_log_lines / 2)) "$log_file" >"$log_file.tmp" && /bin/mv "$log_file.tmp" "$log_file"
+  fi
+}
+
+sg() { # git sul checkout del sito
+  "$git_bin" -C "$site_repo" "$@"
+}
+
+wg() { # git sul worktree dedicato
+  "$git_bin" -C "$site_wt" "$@"
+}
+
+sparse_patterns() {
+  cat <<'EOF'
+/package.json
+/scripts/
+/build-plugins/
+/services/
+/functions/src/
+/packages/articles/engine/
+/data/canton-municipalities.json
+/data/canton-url-slugs.json
+/data/canton-location-aliases.json
+/data/swiss-locality-postal-codes.json
+/data/swiss-postal-code-index.json
+/data/swiss-canton-salary-index.json
+EOF
+}
+
+# Crea (la prima volta) o riallinea il worktree dedicato a origin/main.
+ensure_site_worktree() {
+  if [ ! -d "$site_repo/.git" ] && [ ! -f "$site_repo/.git" ]; then
+    say "errore: checkout del sito non trovato in $site_repo"
+    return 1
+  fi
+  if [ ! -d "$site_repo/node_modules" ]; then
+    say "errore: $site_repo/node_modules assente (installa le dipendenze nel checkout principale del sito)"
+    return 1
+  fi
+  local out
+  if ! out=$(sg -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 fetch -q origin "+refs/heads/${site_ref#origin/}:refs/remotes/$site_ref" 2>&1); then
+    say "errore: git fetch di $site_ref fallito: $(printf '%s' "$out" | /usr/bin/tr '\n' ' ' | /usr/bin/cut -c1-200)"
+    return 1
+  fi
+  /bin/mkdir -p "$runner_dir" || return 1
+  if [ ! -e "$site_wt/.git" ]; then
+    # Un percorso rimasto senza registrazione (o viceversa) si ripulisce prima.
+    sg worktree prune 2>/dev/null
+    if [ -e "$site_wt" ]; then
+      say "errore: $site_wt esiste ma non e' un worktree: rimuovilo a mano e rilancia"
+      return 1
+    fi
+    if ! out=$(sg worktree add --no-checkout --detach "$site_wt" "$site_ref" 2>&1); then
+      say "errore: worktree dedicato non creato: $(printf '%s' "$out" | /usr/bin/tr '\n' ' ' | /usr/bin/cut -c1-200)"
+      return 1
+    fi
+    log "worktree dedicato creato in $site_wt"
+  fi
+  # Sparse sempre riapplicato (idempotente) PRIMA di ogni checkout.
+  if ! sparse_patterns | wg sparse-checkout set --no-cone --stdin >/dev/null 2>&1; then
+    say "errore: sparse-checkout non applicato in $site_wt"
+    return 1
+  fi
+  if ! out=$(wg checkout -q --detach "$site_ref" 2>&1); then
+    say "errore: checkout di $site_ref fallito: $(printf '%s' "$out" | /usr/bin/tr '\n' ' ' | /usr/bin/cut -c1-200)"
+    return 1
+  fi
+  # Verifica, non fiducia: un checkout pieno mascherato da sparse riempie il disco.
+  local heavy=''
+  for d in public/images data/jobs packages/articles/content; do
+    [ -e "$site_wt/$d" ] && heavy="$heavy $d"
+  done
+  if [ -n "$heavy" ]; then
+    say "errore: lo sparse NON e' applicato (materializzato:$heavy): mi fermo"
+    return 1
+  fi
+  if [ ! -e "$site_wt/node_modules" ]; then
+    /bin/ln -s "$site_repo/node_modules" "$site_wt/node_modules" || return 1
+  fi
+  if [ ! -f "$site_wt/$fetcher_rel" ]; then
+    say "errore: $fetcher_rel non e' su $site_ref del sito (PR del fetcher non ancora mergiata?)"
+    return 1
+  fi
+  return 0
+}
+
+node_exe() {
+  if [ -n "${AR_NODE_BIN:-}" ]; then printf '%s\n' "$AR_NODE_BIN"; return 0; fi
+  command -v node 2>/dev/null
+}
+
+acquire_lock() {
+  lock="$runner_dir/run.lock"
+  /bin/mkdir -p "$runner_dir" || return 1
+  if ! /bin/mkdir "$lock" 2>/dev/null; then
+    if [ -n "$(/usr/bin/find "$lock" -maxdepth 0 -mmin +"$lock_max_age_min" 2>/dev/null)" ]; then
+      /bin/rmdir "$lock" 2>/dev/null
+      /bin/mkdir "$lock" 2>/dev/null || return 1
+      log "lock vecchio di oltre ${lock_max_age_min} minuti rimosso"
+    else
+      return 1
+    fi
+  fi
+  return 0
+}
+
+run_fetcher() { # args del fetcher
+  local node_bin
+  node_bin=$(node_exe) || { say "errore: node non nel PATH"; return 1; }
+  if [ -t 1 ]; then # lanciato a mano: output anche a video
+    ( cd "$site_wt" && CLOUDSDK_CONFIG="$gcloud_cfg" "$node_bin" "$fetcher_rel" "$@" ) 2>&1 | /usr/bin/tee -a "$log_file"
+    return "${PIPESTATUS[0]}"
+  fi
+  ( cd "$site_wt" && CLOUDSDK_CONFIG="$gcloud_cfg" "$node_bin" "$fetcher_rel" "$@" ) >>"$log_file" 2>&1
+}
+
+cmd_run() {
+  local dry=0 arg
+  for arg in "$@"; do
+    case "$arg" in
+      --dry-run) dry=1 ;;
+      *) printf 'uso: alten-residential run [--dry-run]\n' >&2; return 64 ;;
+    esac
+  done
+  /bin/mkdir -p "$log_dir" 2>/dev/null
+  if ! acquire_lock; then
+    say "un altro giro e' in corso (lock $runner_dir/run.lock): esco"
+    return 75
+  fi
+  trap '/bin/rmdir "$runner_dir/run.lock" 2>/dev/null' EXIT INT TERM
+  log "=== giro avviato (dry-run=$dry, workspace $ws) ==="
+  ensure_site_worktree || return 1
+  log "sito su $(wg rev-parse --short=10 HEAD 2>/dev/null)"
+  if [ "$dry" -eq 0 ] && [ ! -d "$gcloud_cfg" ]; then
+    say "errore: configurazione gcloud assente ($gcloud_cfg): esegui 'alten-residential install'"
+    return 1
+  fi
+
+  local fetch_args=() code attempt=1
+  if [ "$dry" -eq 1 ]; then
+    /bin/rm -rf "$runner_dir/dry-run"
+    fetch_args=(--dry-run --out "$runner_dir/dry-run")
+  fi
+  while :; do
+    run_fetcher "${fetch_args[@]+"${fetch_args[@]}"}"
+    code=$?
+    case "$code" in
+      0) say "giro riuscito (tentativo $attempt)"; break ;;
+      3) say "giro fermo: challenge Cloudflare (exit 3), nessun ritentativo"; break ;;
+      4) say "giro fermo: copia incompleta, non caricata (exit 4), nessun ritentativo"; break ;;
+      *)
+        if [ "$attempt" -ge 2 ]; then
+          say "giro fallito (exit $code) dopo $attempt tentativi"
+          break
+        fi
+        say "giro fallito (exit $code): un solo ritentativo fra ${retry_delay_s}s"
+        /bin/sleep "$retry_delay_s"
+        attempt=$((attempt + 1))
+        ;;
+    esac
+  done
+  trim_log
+  return "$code"
+}
+
+xml() {
+  printf '%s' "$1" | /usr/bin/sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+}
+
+launchd_path() {
+  local out='' entry dirs
+  dirs="$home_dir/.local/bin"
+  [ -n "${1:-}" ] && dirs="$dirs:$1"
+  [ -n "${2:-}" ] && dirs="$dirs:$2"
+  dirs="$dirs:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  local old_ifs=$IFS
+  IFS=:
+  for entry in $dirs; do
+    case ":$out:" in
+      *":$entry:"*) ;;
+      *) out=${out:+$out:}$entry ;;
+    esac
+  done
+  IFS=$old_ifs
+  printf '%s\n' "$out"
+}
+
+refuse_tcc_path() { # percorso
+  case "$1" in
+    "$home_dir/Documents"|"$home_dir/Documents/"*|"$home_dir/Desktop"|"$home_dir/Desktop/"*|"$home_dir/Downloads"|"$home_dir/Downloads/"*)
+      say "errore: $1 sta in una cartella protetta da TCC: il launch agent non potrebbe leggerla"
+      return 1 ;;
+  esac
+  return 0
+}
+
+cmd_install() {
+  local node_bin gcloud_bin
+  node_bin=$(node_exe) || { say "errore: node non nel PATH"; return 69; }
+  gcloud_bin=$(command -v gcloud 2>/dev/null) || { say "errore: gcloud non nel PATH"; return 69; }
+  refuse_tcc_path "$ws" || return 1
+  refuse_tcc_path "$site_repo" || return 1
+  refuse_tcc_path "$runner_dir" || return 1
+  if [ ! -f "$sa_key" ]; then
+    say "errore: chiave del service account assente ($sa_key)"
+    return 66
+  fi
+  /bin/mkdir -p "$log_dir" "$agents_dir" "$runner_dir" "$gcloud_cfg" || return 73
+  /bin/chmod 700 "$gcloud_cfg" 2>/dev/null
+  # Configurazione gcloud isolata: non tocca quella dell'utente.
+  if ! CLOUDSDK_CONFIG="$gcloud_cfg" "$gcloud_bin" auth activate-service-account --key-file="$sa_key" --quiet >/dev/null 2>&1; then
+    say "errore: attivazione del service account fallita"
+    return 1
+  fi
+  CLOUDSDK_CONFIG="$gcloud_cfg" "$gcloud_bin" config set project "$gcp_project" --quiet >/dev/null 2>&1
+  if CLOUDSDK_CONFIG="$gcloud_cfg" "$gcloud_bin" storage ls "gs://$bucket/" --quiet >/dev/null 2>&1; then
+    say "gcloud isolato in $gcloud_cfg: accesso al bucket $bucket verificato"
+  else
+    say "attenzione: gcloud isolato creato, ma gs://$bucket non e' leggibile con questo account"
+  fi
+
+  local node_dir gcloud_dir env_path plist
+  node_dir=$(dirname "$node_bin")
+  gcloud_dir=$(dirname "$gcloud_bin")
+  env_path=$(launchd_path "$node_dir" "$gcloud_dir")
+  plist="$agents_dir/$label.plist"
+  cat >"$plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>$label</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/bash</string>
+		<string>$(xml "$ws/bin/alten-residential")</string>
+		<string>run</string>
+	</array>
+	<key>StartCalendarInterval</key>
+	<array>
+		<dict>
+			<key>Hour</key>
+			<integer>7</integer>
+			<key>Minute</key>
+			<integer>30</integer>
+		</dict>
+		<dict>
+			<key>Hour</key>
+			<integer>19</integer>
+			<key>Minute</key>
+			<integer>30</integer>
+		</dict>
+	</array>
+	<key>RunAtLoad</key>
+	<false/>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>Nice</key>
+	<integer>10</integer>
+	<key>WorkingDirectory</key>
+	<string>$(xml "$home_dir")</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key><string>$(xml "$home_dir")</string>
+		<key>PATH</key><string>$(xml "$env_path")</string>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>$(xml "$log_dir/alten-residential.launchd.out.log")</string>
+	<key>StandardErrorPath</key>
+	<string>$(xml "$log_dir/alten-residential.launchd.err.log")</string>
+</dict>
+</plist>
+EOF
+  "$plutil_bin" -lint -s "$plist" || return 65
+  if [ -n "${AR_NO_LAUNCHCTL:-}" ]; then
+    printf '%s\n' "$plist"
+    return 0
+  fi
+  local domain
+  domain="gui/$(/usr/bin/id -u)"
+  "$launchctl_bin" bootout "$domain/$label" 2>/dev/null
+  "$launchctl_bin" bootstrap "$domain" "$plist" || return 1
+  say "caricato $label (07:30 e 19:30 ora locale): $plist"
+}
+
+cmd_uninstall() {
+  if [ -z "${AR_NO_LAUNCHCTL:-}" ]; then
+    "$launchctl_bin" bootout "gui/$(/usr/bin/id -u)/$label" 2>/dev/null
+  fi
+  /bin/rm -f "$agents_dir/$label.plist"
+  say "rimosso $label (worktree $site_wt e configurazione gcloud lasciati dove sono)"
+}
+
+cmd_status() {
+  if [ -z "${AR_NO_LAUNCHCTL:-}" ] && "$launchctl_bin" print "gui/$(/usr/bin/id -u)/$label" >/dev/null 2>&1; then
+    printf '%s caricato\n' "$label"
+  else
+    printf '%s non caricato (alten-residential install)\n' "$label"
+  fi
+  if [ -f "$site_wt/.git" ]; then
+    printf 'worktree dedicato: %s su %s\n' "$site_wt" "$(wg rev-parse --short=10 HEAD 2>/dev/null)"
+  else
+    printf 'worktree dedicato: assente (si crea al primo run)\n'
+  fi
+  if [ -d "$gcloud_cfg" ] && command -v gcloud >/dev/null 2>&1; then
+    local pointer
+    if pointer=$(CLOUDSDK_CONFIG="$gcloud_cfg" gcloud storage cat "gs://$bucket/residential/alten/latest.json" 2>/dev/null); then
+      printf 'ultima copia su GCS: %s\n' "$(printf '%s' "$pointer" | /usr/bin/tr -d '\n ')"
+    else
+      printf 'ultima copia su GCS: nessuna (o non leggibile)\n'
+    fi
+  fi
+  [ -f "$log_file" ] && /usr/bin/tail -n 12 "$log_file"
+  return 0
+}
+
+# Tutto il lavoro sta in funzioni chiamate dall'ultima riga: bash legge lo
+# script a pezzi e un fast-forward del checkout puo' sostituirlo mentre gira.
+main() {
+  local sub=${1:-run}
+  [ "$#" -gt 0 ] && shift
+  case "$sub" in
+    run) cmd_run "$@" ;;
+    install) cmd_install ;;
+    uninstall) cmd_uninstall ;;
+    status) cmd_status ;;
+    -h|--help) /usr/bin/sed -n '3,25p' "$0" ;;
+    *) printf 'uso: alten-residential [run [--dry-run]|install|status|uninstall]\n' >&2; return 64 ;;
+  esac
+}
+main "$@"; exit $?
