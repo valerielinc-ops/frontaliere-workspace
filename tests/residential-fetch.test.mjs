@@ -9,6 +9,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -58,7 +59,7 @@ const FAKE_FETCHER = [
   "import fs from 'node:fs';",
   "import path from 'node:path';",
   "const member = path.basename(process.argv[1]).replace('-snapshot.mjs', '');",
-  "fs.appendFileSync(process.env.FAKE_FETCHER_LOG, JSON.stringify({ member, args: process.argv.slice(2), cfg: process.env.CLOUDSDK_CONFIG || '', role: process.env.RESIDENTIAL_ROLE || '', host: process.env.RESIDENTIAL_HOST || '' }) + '\\n');",
+  "fs.appendFileSync(process.env.FAKE_FETCHER_LOG, JSON.stringify({ member, args: process.argv.slice(2), cfg: process.env.CLOUDSDK_CONFIG || '', role: process.env.RESIDENTIAL_ROLE || '', host: process.env.RESIDENTIAL_HOST || '', envMember: process.env.RESIDENTIAL_MEMBER || '', budget: process.env.RESIDENTIAL_BUDGET_FILE ? JSON.parse(fs.readFileSync(process.env.RESIDENTIAL_BUDGET_FILE, 'utf8')) : null }) + '\\n');",
   "process.exitCode = Number(process.env['FAKE_EXIT_' + member] || process.env.FAKE_EXIT || 0);",
   '',
 ].join('\n');
@@ -324,6 +325,55 @@ test('--member limits the run and an unknown member is an error', () => {
     const none = run(fx.env, 'run', '--dry-run', '--member', 'nope');
     assert.equal(none.status, 1);
     assert.equal(fetcherCalls(fx).length, 0);
+  } finally {
+    cleanup(fx);
+  }
+});
+
+test('every fetcher gets its member and the budget file of the giro, which is removed at the end', () => {
+  const fx = fixture();
+  try {
+    const result = run(fx.env, 'run', '--dry-run');
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const calls = fetcherCalls(fx);
+    assert.deepEqual(calls.map((call) => call.envMember), ['alpha', 'beta']);
+    assert.deepEqual(calls[0].budget, { limit: 3000, used: 0 });
+    assert.ok(!existsSync(join(fx.home, 'runner', 'giro-budget.json')), 'the counter must not outlive the giro');
+    assert.match(logText(fx), /tetto 3000/);
+  } finally {
+    cleanup(fx);
+  }
+});
+
+test('AR_GIRO_MAX_REQUESTS sets the limit of the giro; zero or non numeric values are refused before any fetch', () => {
+  const fx = fixture();
+  try {
+    const custom = run({ ...fx.env, AR_GIRO_MAX_REQUESTS: '150' }, 'run', '--dry-run');
+    assert.equal(custom.status, 0, custom.stdout + custom.stderr);
+    assert.deepEqual(fetcherCalls(fx)[0].budget, { limit: 150, used: 0 });
+    for (const bad of ['0', 'abc', '-5']) {
+      const refused = run({ ...fx.env, AR_GIRO_MAX_REQUESTS: bad }, 'run', '--dry-run');
+      assert.equal(refused.status, 64, `value ${bad}`);
+    }
+    assert.equal(fetcherCalls(fx).length, 2, 'refused runs fetch nothing');
+  } finally {
+    cleanup(fx);
+  }
+});
+
+test('a lock younger than 4 hours is respected, an older one is taken over (a Workday giro can last hours)', () => {
+  const fx = fixture();
+  try {
+    const lock = join(fx.home, 'runner', 'run.lock');
+    mkdirSync(lock, { recursive: true });
+    const ago = (minutes) => new Date(Date.now() - minutes * 60_000);
+    utimesSync(lock, ago(100), ago(100));
+    assert.equal(run(fx.env, 'run', '--dry-run').status, 75, 'a 100 minute old lock is still a running giro');
+    assert.equal(fetcherCalls(fx).length, 0);
+    utimesSync(lock, ago(300), ago(300));
+    const taken = run(fx.env, 'run', '--dry-run');
+    assert.equal(taken.status, 0, taken.stdout + taken.stderr);
+    assert.equal(fetcherCalls(fx).length, 2);
   } finally {
     cleanup(fx);
   }
