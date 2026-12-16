@@ -40,7 +40,21 @@ export const HEALTH_PROBE_TIMEOUT_MS = 10_000;
 export const ALERT_ONLY_REPEAT_MS = 60 * 60 * 1_000;
 // `default` has the webhook receiver; the corpus owner's coordinator exposes
 // only its socket (no receiver: webhook routes for its repos go to `default`).
-const DEFAULT_IDENTITIES = ['default', CORPUS_COORDINATOR_IDENTITY];
+// The corpus identity is host-aware: it is checked only where its launchd plist
+// is installed, so a Mac that deliberately does not run it stays green.
+const COORDINATOR_LABEL_PREFIX = 'ch.frontaliere.github-coordinator-';
+
+export function launchAgentsDirectory({ env = process.env, home = homedir() } = {}) {
+  return env.FRONTALIERE_LAUNCH_AGENTS_DIR || join(home, 'Library', 'LaunchAgents');
+}
+
+export function defaultIdentities({ env = process.env, exists = existsSync, home = homedir() } = {}) {
+  const plist = join(
+    launchAgentsDirectory({ env, home }),
+    `${COORDINATOR_LABEL_PREFIX}${normalizeIdentity(CORPUS_COORDINATOR_IDENTITY)}.plist`,
+  );
+  return exists(plist) ? ['default', CORPUS_COORDINATOR_IDENTITY] : ['default'];
+}
 const ALERT_ONLY_STATE_FILE = 'github-coordinator-health-alert-only.json';
 
 // Public webhook ingress: GitHub -> Cloudflare Tunnel (cloudflared) -> local
@@ -553,7 +567,7 @@ async function runIngressCheck(identities) {
   return result;
 }
 
-export async function checkHealth(identities = DEFAULT_IDENTITIES) {
+export async function checkHealth(identities = defaultIdentities()) {
   const normalizedIdentities = identities.map(normalizeIdentity);
   const [results, ingressHealth] = await Promise.all([
     Promise.all(normalizedIdentities.map(checkCoordinatorHealth)),
@@ -677,7 +691,7 @@ function optionValue(args, name) {
 if (process.argv[1] && process.argv[1].endsWith('/github-coordinator-health.mjs')) {
   const args = process.argv.slice(2);
   const identityOption = optionValue(args, '--identity');
-  const identities = identityOption ? [identityOption] : DEFAULT_IDENTITIES;
+  const identities = identityOption ? [identityOption] : defaultIdentities();
   const result = await checkHealth(identities);
   const alertOnly = args.includes('--alert-only');
   const dedupe = alertOnly && ['1', 'true', 'yes'].includes(
