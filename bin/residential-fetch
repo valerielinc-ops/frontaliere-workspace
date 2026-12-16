@@ -50,6 +50,11 @@
 # principale del sito. Un giro alla volta (lock unico): i membri girano in
 # sequenza sotto lo stesso lock.
 #
+# Ai fetcher il launcher passa, oltre a RESIDENTIAL_ROLE e RESIDENTIAL_HOST, RESIDENTIAL_MEMBER (il membro
+# del registro: un fetcher condiviso da una famiglia di membri, come workday-store.mjs, non lo ricava dal
+# percorso) e RESIDENTIAL_BUDGET_FILE (`{"limit":n,"used":n}`, creato a inizio giro con limit =
+# AR_GIRO_MAX_REQUESTS, default 3000, e cancellato alla fine; il fetcher vi somma le richieste fatte).
+#
 # Credenziali: il service account del progetto, attivato una sola volta in una
 # CLOUDSDK_CONFIG isolata (~/.config/frontaliere/gcloud-residential). Nessun
 # segreto in questo file, nel plist o nel log.
@@ -92,7 +97,12 @@ log_file="$log_dir/residential-fetch.log"
 agents_dir=${AR_LAUNCH_AGENTS_DIR:-$home_dir/Library/LaunchAgents}
 retry_delay_s=${AR_RETRY_DELAY_S:-300}
 secondary_fresh_h=${AR_SECONDARY_FRESH_H:-8}
-lock_max_age_min=45
+# Un giro con una famiglia da molte decine di membri (Workday: ~1.400 richieste a 1-6 s ciascuna)
+# dura da mezz'ora a oltre due ore: il lock si considera abbandonato solo dopo 4 ore.
+lock_max_age_min=${AR_LOCK_MAX_AGE_MIN:-240}
+# Tetto di richieste di rete dell'INTERO giro, sommato su tutti i membri (contatore condiviso con i fetcher
+# tramite RESIDENTIAL_BUDGET_FILE): un membro non parte piu' quando il tetto e' esaurito.
+giro_max_requests=${AR_GIRO_MAX_REQUESTS:-3000}
 max_log_lines=3000
 registry_rel=scripts/residential/members.mjs
 # Ref del sito da eseguire (AR_SITE_REF=origin/<ramo> solo per provare un ramo non ancora mergiato).
@@ -100,6 +110,7 @@ site_ref=${AR_SITE_REF:-origin/main}
 host_name=${RESIDENTIAL_HOST:-$(/bin/hostname -s 2>/dev/null || echo unknown)}
 role=${RESIDENTIAL_FETCH_ROLE:-primary}
 member_filter=''
+budget_file="$runner_dir/giro-budget.json"
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 70
 
@@ -253,10 +264,10 @@ run_fetcher() { # fetcher member args...
   shift 2
   node_bin=$(node_exe) || { say "[$member] errore: node non nel PATH"; return 1; }
   if [ -t 1 ]; then # lanciato a mano: output anche a video
-    ( cd "$site_wt" && CLOUDSDK_CONFIG="$gcloud_cfg" RESIDENTIAL_ROLE="$role" RESIDENTIAL_HOST="$host_name" "$node_bin" "$fetcher" "$@" </dev/null ) 2>&1 | /usr/bin/tee -a "$log_file"
+    ( cd "$site_wt" && CLOUDSDK_CONFIG="$gcloud_cfg" RESIDENTIAL_ROLE="$role" RESIDENTIAL_HOST="$host_name" RESIDENTIAL_MEMBER="$member" RESIDENTIAL_BUDGET_FILE="$budget_file" "$node_bin" "$fetcher" "$@" </dev/null ) 2>&1 | /usr/bin/tee -a "$log_file"
     return "${PIPESTATUS[0]}"
   fi
-  ( cd "$site_wt" && CLOUDSDK_CONFIG="$gcloud_cfg" RESIDENTIAL_ROLE="$role" RESIDENTIAL_HOST="$host_name" "$node_bin" "$fetcher" "$@" </dev/null ) >>"$log_file" 2>&1
+  ( cd "$site_wt" && CLOUDSDK_CONFIG="$gcloud_cfg" RESIDENTIAL_ROLE="$role" RESIDENTIAL_HOST="$host_name" RESIDENTIAL_MEMBER="$member" RESIDENTIAL_BUDGET_FILE="$budget_file" "$node_bin" "$fetcher" "$@" </dev/null ) >>"$log_file" 2>&1
 }
 
 # Ruolo secondary: la copia su GCS e' abbastanza fresca da saltare il membro?
@@ -350,12 +361,19 @@ cmd_run() {
   case "$secondary_fresh_h" in
     ''|*[!0-9]*) printf 'errore: AR_SECONDARY_FRESH_H deve essere un intero di ore\n' >&2; return 64 ;;
   esac
+  case "$giro_max_requests" in
+    ''|*[!0-9]*|0) printf 'errore: AR_GIRO_MAX_REQUESTS deve essere un intero positivo\n' >&2; return 64 ;;
+  esac
+  case "$lock_max_age_min" in
+    ''|*[!0-9]*|0) printf 'errore: AR_LOCK_MAX_AGE_MIN deve essere un intero positivo di minuti\n' >&2; return 64 ;;
+  esac
   /bin/mkdir -p "$log_dir" 2>/dev/null
   if ! acquire_lock; then
     say "un altro giro e' in corso (lock $runner_dir/run.lock): esco"
     return 75
   fi
-  trap '/bin/rmdir "$runner_dir/run.lock" 2>/dev/null' EXIT INT TERM
+  trap '/bin/rm -f "$budget_file" 2>/dev/null; /bin/rmdir "$runner_dir/run.lock" 2>/dev/null' EXIT INT TERM
+  printf '{"limit":%s,"used":0}\n' "$giro_max_requests" >"$budget_file" || { say "errore: contatore del giro non scrivibile ($budget_file)"; return 1; }
   log "=== giro avviato (ruolo $role, host $host_name, dry-run=$dry, workspace $ws) ==="
   ensure_site_worktree || return 1
   log "sito su $(wg rev-parse --short=10 HEAD 2>/dev/null)"
@@ -401,7 +419,7 @@ EOF
     say "errore: nessun membro${member_filter:+ chiamato \"$member_filter\"} nel registro"
     return 1
   fi
-  say "riepilogo ($role): $n_ok scaricati, $n_skip saltati, $n_fail falliti su $n_seen"
+  say "riepilogo ($role): $n_ok scaricati, $n_skip saltati, $n_fail falliti su $n_seen ($(/usr/bin/sed -n 's/.*"used":\([0-9]*\).*/\1/p' "$budget_file" 2>/dev/null | /usr/bin/head -n1) richieste di rete dei fetcher con contatore, tetto $giro_max_requests)"
   trim_log
   return "$rc"
 }
