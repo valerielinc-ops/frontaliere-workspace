@@ -23,6 +23,12 @@ import {
 } from '../bin/github-coordinator.mjs';
 import { GitHubEventBroker, workflowSelectorMatchesRun } from '../bin/github-event-broker.mjs';
 import { waitForCoordinatorStop } from '../bin/github-coordinator-client.mjs';
+import {
+  defaultIdentities,
+  launchAgentsDirectory,
+  launchdHealthFindings,
+} from '../bin/github-coordinator-health.mjs';
+import { CORPUS_COORDINATOR_IDENTITY } from '../bin/corpus-identity.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const sleep = (milliseconds) => new Promise((resolvePromise) => setTimeout(resolvePromise, milliseconds));
@@ -564,3 +570,170 @@ test('github-coordinator-release attende un coordinator inattivo prima di fermar
     await child.exited;
   },
 ));
+
+// --- host-aware identities: health and release consider the corpus coordinator
+// --- only where its launchd plist is installed.
+
+test('health: senza plist corpus l identita di default e solo default', () => {
+  const seen = [];
+  const identities = defaultIdentities({
+    env: {},
+    home: '/Users/example',
+    exists: (path) => { seen.push(path); return false; },
+  });
+  assert.deepEqual(identities, ['default']);
+  assert.deepEqual(seen, [
+    `/Users/example/Library/LaunchAgents/ch.frontaliere.github-coordinator-${CORPUS_COORDINATOR_IDENTITY}.plist`,
+  ]);
+});
+
+test('health: con il plist corpus presente entrambe le identita sono controllate', () => {
+  assert.deepEqual(
+    defaultIdentities({ env: {}, home: '/Users/example', exists: () => true }),
+    ['default', CORPUS_COORDINATOR_IDENTITY],
+  );
+});
+
+test('health: FRONTALIERE_LAUNCH_AGENTS_DIR sposta la directory cercata', () => {
+  const env = { FRONTALIERE_LAUNCH_AGENTS_DIR: '/tmp/agenti-di-prova' };
+  assert.equal(launchAgentsDirectory({ env, home: '/Users/example' }), '/tmp/agenti-di-prova');
+  const seen = [];
+  defaultIdentities({ env, home: '/Users/example', exists: (path) => { seen.push(path); return false; } });
+  assert.match(seen[0], /^\/tmp\/agenti-di-prova\/ch\.frontaliere\.github-coordinator-/);
+});
+
+test('health: plist corpus assente non produce launchd_not_running, presente e fermo si', () => {
+  const stopped = { supported: true, state: 'not_loaded' };
+  // Absent plist: the identity is never checked, so no finding can exist for it.
+  const absent = defaultIdentities({ env: {}, exists: () => false })
+    .flatMap((identity) => launchdHealthFindings(identity, identity === 'default'
+      ? { supported: true, state: 'running' }
+      : stopped, { processHealthy: true }).alerts);
+  assert.deepEqual(absent, []);
+  // Present plist with the service down: alert as before.
+  const present = defaultIdentities({ env: {}, exists: () => true })
+    .flatMap((identity) => launchdHealthFindings(identity, identity === 'default'
+      ? { supported: true, state: 'running' }
+      : stopped).alerts);
+  assert.equal(present.length, 1);
+  assert.equal(present[0].code, 'launchd_not_running');
+  assert.match(present[0].message, new RegExp(`^${CORPUS_COORDINATOR_IDENTITY}: launchd state is not_loaded`));
+});
+
+function runHealthCli(sandbox, agentsDirectory) {
+  const home = join(sandbox, 'home');
+  mkdirSync(home, { recursive: true });
+  const result = spawnSync(process.execPath, [join(ROOT, 'bin', 'github-coordinator-health.mjs')], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    timeout: 60_000,
+    env: {
+      ...process.env,
+      HOME: home,
+      FRONTALIERE_GH_STATE_DIR: join(sandbox, 'state'),
+      FRONTALIERE_LAUNCH_AGENTS_DIR: agentsDirectory,
+    },
+  });
+  return JSON.parse(result.stdout).identities.map((entry) => entry.identity);
+}
+
+test('health CLI: la lista delle identita segue il plist corpus nella directory dei launch agent', () => {
+  const sandbox = mkdtempSync('/tmp/frontaliere-health-identities-');
+  try {
+    mkdirSync(join(sandbox, 'state'), { recursive: true });
+    const agents = join(sandbox, 'LaunchAgents');
+    mkdirSync(agents, { recursive: true });
+    assert.deepEqual(runHealthCli(sandbox, agents), ['default']);
+    writeFileSync(join(agents, `ch.frontaliere.github-coordinator-${CORPUS_COORDINATOR_IDENTITY}.plist`), '');
+    assert.deepEqual(runHealthCli(sandbox, agents), ['default', CORPUS_COORDINATOR_IDENTITY]);
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+test('release: label senza plist sono saltate con una nota, senza kickstart ne errore', () => {
+  const sandbox = mkdtempSync('/tmp/frontaliere-coordinator-release-skip-');
+  try {
+    const agents = join(sandbox, 'LaunchAgents');
+    mkdirSync(agents, { recursive: true });
+    const env = {
+      ...process.env,
+      FRONTALIERE_GH_RELEASE_ROOT: join(sandbox, 'release-root'),
+      FRONTALIERE_GH_STATE_DIR: join(sandbox, 'state'),
+      FRONTALIERE_LAUNCH_AGENTS_DIR: agents,
+    };
+    const corpusLabel = `ch.frontaliere.github-coordinator-${CORPUS_COORDINATOR_IDENTITY}`;
+    // Empty agents directory: restart has nothing to restart and must not call launchctl.
+    const restart = spawnSync(join(ROOT, 'bin', 'github-coordinator-release'), ['restart'], { encoding: 'utf8', env });
+    assert.equal(restart.status, 0, restart.stderr);
+    assert.doesNotMatch(restart.stderr, /kickstart|bootstrap/);
+    assert.match(restart.stderr, new RegExp(`${corpusLabel}: plist assente .*salto`));
+    const status = spawnSync(join(ROOT, 'bin', 'github-coordinator-release'), ['status'], { encoding: 'utf8', env });
+    assert.equal(status.status, 0, status.stderr);
+    assert.match(status.stderr, new RegExp(`${corpusLabel}: plist assente .*salto`));
+    assert.doesNotMatch(status.stdout, new RegExp(`^${corpusLabel} pid=`, 'm'));
+    assert.doesNotMatch(status.stdout, /^owner /m);
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+test('release: il loop owner di status elenca solo le identita con plist', () => {
+  const sandbox = mkdtempSync('/tmp/frontaliere-coordinator-release-owner-');
+  try {
+    const agents = join(sandbox, 'LaunchAgents');
+    mkdirSync(agents, { recursive: true });
+    writeFileSync(join(agents, 'ch.frontaliere.github-coordinator-default.plist'), '');
+    const status = spawnSync(join(ROOT, 'bin', 'github-coordinator-release'), ['status'], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        FRONTALIERE_GH_RELEASE_ROOT: join(sandbox, 'release-root'),
+        FRONTALIERE_GH_STATE_DIR: join(sandbox, 'state'),
+        FRONTALIERE_LAUNCH_AGENTS_DIR: agents,
+      },
+    });
+    assert.equal(status.status, 0, status.stderr);
+    assert.match(status.stdout, /^owner default: pid=/m);
+    assert.doesNotMatch(status.stdout, new RegExp(`^owner ${CORPUS_COORDINATOR_IDENTITY}:`, 'm'));
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+test('release: migrate-launchd senza --label salta i plist assenti invece di fallire', () => {
+  const sandbox = mkdtempSync('/tmp/frontaliere-coordinator-release-migrate-');
+  try {
+    const releaseRoot = join(sandbox, 'release-root');
+    const agents = join(sandbox, 'LaunchAgents');
+    mkdirSync(join(releaseRoot, 'releases', 'abc123', 'bin'), { recursive: true });
+    mkdirSync(agents, { recursive: true });
+    symlinkSync('releases/abc123', join(releaseRoot, 'current'));
+    const label = 'ch.frontaliere.github-coordinator-default';
+    const workspace = spawnSync('git', ['-C', ROOT, 'rev-parse', '--path-format=absolute', '--git-common-dir'], {
+      encoding: 'utf8',
+    }).stdout.trim().replace(/\/\.git$/, '');
+    const plistJson = join(sandbox, 'input.json');
+    writeFileSync(plistJson, JSON.stringify({
+      Label: label,
+      ProgramArguments: [`${workspace}/bin/github-coordinator-launcher`, 'serve', '--identity', 'default'],
+      EnvironmentVariables: { PATH: '/usr/bin:/bin' },
+    }));
+    const convert = spawnSync('plutil', ['-convert', 'xml1', '-o', join(agents, `${label}.plist`), plistJson]);
+    if (convert.status !== 0) return; // plutil is macOS-only, like the migration.
+    const result = spawnSync(join(ROOT, 'bin', 'github-coordinator-release'), ['migrate-launchd', '--dry-run'], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        FRONTALIERE_GH_RELEASE_ROOT: releaseRoot,
+        FRONTALIERE_LAUNCH_AGENTS_DIR: agents,
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, new RegExp(`${CORPUS_COORDINATOR_IDENTITY}: plist assente`));
+    assert.match(result.stdout, new RegExp(`== ${label}`));
+    assert.doesNotMatch(result.stdout, new RegExp(`== .*${CORPUS_COORDINATOR_IDENTITY}`));
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});

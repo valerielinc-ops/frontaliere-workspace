@@ -273,8 +273,26 @@ bootstrap_with_retry() {
   launchctl bootstrap "$DOMAIN" "$plist"
 }
 
+# The default label set is host-aware: a label whose plist is not installed on
+# this Mac (e.g. the corpus owner's coordinator on the agent host, where it was
+# stopped and its plist moved aside) is skipped with a note instead of making
+# kickstart/bootstrap fail or the deploy retry forever. Explicit --label values
+# are taken as asked. Call once per command (not in a subshell) so each note is
+# printed once.
+resolve_labels() {
+  if [ -n "${SELECTED:-}" ]; then ACTIVE_LABELS="$SELECTED"; return 0; fi
+  ACTIVE_LABELS=""
+  for label in $LABELS; do
+    if [ -f "$(label_plist "$label")" ]; then
+      ACTIVE_LABELS="${ACTIVE_LABELS:+$ACTIVE_LABELS }$label"
+    else
+      note "$label: plist assente in $AGENTS_DIR, salto"
+    fi
+  done
+}
+
 selected_labels() {
-  if [ -n "${SELECTED:-}" ]; then echo "$SELECTED"; else echo "$LABELS"; fi
+  echo "$ACTIVE_LABELS"
 }
 
 migrate_launchd() {
@@ -341,10 +359,15 @@ show_status() {
   fi
   for label in $LABELS; do
     plist="$(label_plist "$label")"
+    if [ ! -f "$plist" ]; then
+      note "$label: plist assente in $AGENTS_DIR, salto"
+      continue
+    fi
     program="$(plutil -extract ProgramArguments json -o - "$plist" 2>/dev/null | tr -d '\n' | cut -c1-160)"
     echo "$label pid=$(service_pid "$label") program=$program"
   done
   for identity in default consolatoliechtenstein-art; do
+    [ -f "$(label_plist "ch.frontaliere.github-coordinator-$identity")" ] || continue
     echo "owner $identity: pid=$(owner_pid "$identity")"
   done
 }
@@ -376,13 +399,13 @@ case "$command" in
   status) show_status ;;
   install) install_release "$REF" >/dev/null ;;
   activate) activate_release "${ARG:-$(resolve_sha "$REF")}" ;;
-  migrate-launchd) migrate_launchd ;;
-  restart) restart_services ;;
+  migrate-launchd) resolve_labels; migrate_launchd ;;
+  restart) resolve_labels; restart_services ;;
   wait-idle) wait_coordinator_idle "${IDENTITY:-default}" ;;
   deploy)
     sha="$(install_release "$REF")"
     activate_release "$sha"
-    if [ "$RESTART" = "1" ]; then restart_services; fi
+    if [ "$RESTART" = "1" ]; then resolve_labels; restart_services; fi
     ;;
   *) die "comando sconosciuto: $command" ;;
 esac
