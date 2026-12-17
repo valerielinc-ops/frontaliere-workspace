@@ -74,6 +74,14 @@ const FAKE_REGISTRY_CLI = [
   "if (!Array.isArray(members) || members.length === 0) { console.error('registro vuoto'); process.exit(1); }",
   "if (process.argv[2] === '--list') for (const m of members) console.log(m.member + '\\t' + m.fetcher);",
   "else if (process.argv[2] === '--sparse') for (const p of new Set(members.flatMap((m) => m.sparse))) console.log(p);",
+  // --roles --host <h>: righe da FAKE_ROLES (`m:ruolo:ore` separati da virgola), host annotato in FAKE_ROLES_HOST_LOG,
+  // FAKE_ROLES_EXIT simula un sito che non conosce --roles. Senza FAKE_ROLES non stampa nulla (nessuna preferenza).
+  "else if (process.argv[2] === '--roles') {",
+  "  if (process.env.FAKE_ROLES_EXIT) { console.error('uso: members.mjs --list | --sparse'); process.exit(Number(process.env.FAKE_ROLES_EXIT)); }",
+  "  if (process.argv[3] !== '--host' || !process.argv[4]) process.exit(64);",
+  "  if (process.env.FAKE_ROLES_HOST_LOG) fs.appendFileSync(process.env.FAKE_ROLES_HOST_LOG, process.argv[4] + '\\n');",
+  "  for (const spec of (process.env.FAKE_ROLES || '').split(',').filter(Boolean)) console.log(spec.split(':').join('\\t'));",
+  "}",
   '',
 ].join('\n');
 
@@ -451,6 +459,66 @@ test('secondary downloads a member whose copy is stale, missing, unreadable, inv
       assert.deepEqual(fetcherCalls(fx).map((call) => call.member), ['alpha'], content);
       assert.match(logText(fx), reason);
     }
+  } finally {
+    cleanup(fx);
+  }
+});
+
+test('family roles: on a primary machine a family member can be secondary with its own freshness limit', () => {
+  const fx = fixture();
+  try {
+    mkdirSync(fx.env.AR_GCLOUD_CONFIG, { recursive: true });
+    latest(fx, 'alpha', 10);
+    latest(fx, 'beta', 10);
+    const hostLog = join(fx.base, 'roles-host.log');
+    const env = { ...fx.env, RESIDENTIAL_HOST: 'mac-agenti', FAKE_ROLES: 'alpha:-:-,beta:secondary:26', FAKE_ROLES_HOST_LOG: hostLog };
+    const result = run(env, 'run', '--role', 'primary');
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(readFileSync(hostLog, 'utf8').trim(), 'mac-agenti');
+    assert.deepEqual(fetcherCalls(fx).map((call) => [call.member, call.role]), [['alpha', 'primary']]);
+    assert.match(logText(fx), /\[alpha\] scarico \(primary: sempre\)/);
+    assert.match(logText(fx), /\[beta\] salto \(secondary per famiglia\): copia di 10\.0 h .* entro il limite di 26 h/);
+    assert.match(logText(fx), /riepilogo \(primary\): 1 scaricati, 1 saltati, 0 falliti su 2/);
+    // la stessa copia oltre il limite della famiglia si riscarica, col ruolo secondary
+    rmSync(fx.env.FAKE_FETCHER_LOG, { force: true });
+    latest(fx, 'beta', 30);
+    assert.equal(run(env, 'run', '--role', 'primary').status, 0);
+    assert.deepEqual(fetcherCalls(fx).map((call) => [call.member, call.role]), [['alpha', 'primary'], ['beta', 'secondary']]);
+    assert.match(logText(fx), /\[beta\] scarico \(secondary per famiglia\): copia di 30\.0 h .* oltre il limite di 26 h/);
+  } finally {
+    cleanup(fx);
+  }
+});
+
+test('family roles: on a secondary machine the family primary downloads even with a fresh copy', () => {
+  const fx = fixture();
+  try {
+    mkdirSync(fx.env.AR_GCLOUD_CONFIG, { recursive: true });
+    latest(fx, 'alpha', 1);
+    latest(fx, 'beta', 1);
+    const env = { ...fx.env, RESIDENTIAL_HOST: 'mac-principale', FAKE_ROLES: 'alpha:-:-,beta:primary:-' };
+    const result = run(env, 'run', '--role', 'secondary');
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.deepEqual(fetcherCalls(fx).map((call) => [call.member, call.role, call.host]), [['beta', 'primary', 'mac-principale']]);
+    assert.match(logText(fx), /\[alpha\] salto \(secondary\): copia di 1\.0 h .* entro il limite di 8 h/);
+    assert.match(logText(fx), /\[beta\] scarico \(primary per famiglia: sempre\)/);
+    assert.equal(gcloudReadsOf(fx).length, 1);
+  } finally {
+    cleanup(fx);
+  }
+});
+
+test('family roles: a site without --roles falls back to the machine role for every member and says so', () => {
+  const fx = fixture();
+  try {
+    mkdirSync(fx.env.AR_GCLOUD_CONFIG, { recursive: true });
+    latest(fx, 'alpha', 1);
+    latest(fx, 'beta', 1);
+    const result = run({ ...fx.env, FAKE_ROLES_EXIT: '64', FAKE_ROLES: 'beta:primary:-' }, 'run', '--role', 'secondary');
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(fetcherCalls(fx).length, 0);
+    assert.match(logText(fx), /ruoli per famiglia non disponibili \(host testhost\), uso il ruolo secondary per tutti/);
+    assert.match(logText(fx), /riepilogo \(secondary\): 0 scaricati, 2 saltati, 0 falliti su 2/);
   } finally {
     cleanup(fx);
   }
