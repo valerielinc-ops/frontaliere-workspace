@@ -35,6 +35,15 @@
 # della macchina; con `install --host` un'etichetta neutra, es. mac-agenti),
 # che finiscono in manifest.json e latest.json.
 #
+# Ruolo per famiglia: il registro del sito puo' dichiarare per una famiglia di
+# membri l'host che scarica sempre (`members.mjs --roles --host <etichetta>`,
+# tabella FAMILY_HOSTS; oggi Workday sul Mac principale, perche' l'IP del Mac
+# agenti riceve 429). Per quei membri il ruolo effettivo e' quello del registro
+# (e un secondary usa le ore di freschezza della famiglia); per gli altri resta
+# il ruolo della macchina. Se il sito non conosce --roles (ref vecchio) o
+# l'etichetta non e' valida, il giro usa il ruolo della macchina per tutti e lo
+# scrive nel log.
+#
 # Un membro che fallisce non ferma gli altri; il codice di uscita di `run` e'
 # quello del primo membro fallito (0 se tutti ok o saltati; 75 se un altro giro
 # tiene il lock). Per ogni membro, codici del fetcher: 3 challenge, 4 copia
@@ -110,6 +119,7 @@ site_ref=${AR_SITE_REF:-origin/main}
 host_name=${RESIDENTIAL_HOST:-$(/bin/hostname -s 2>/dev/null || echo unknown)}
 role=${RESIDENTIAL_FETCH_ROLE:-primary}
 member_filter=''
+member_role='' # ruolo effettivo del membro in corso (vuoto = ruolo della macchina)
 budget_file="$runner_dir/giro-budget.json"
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 70
@@ -264,17 +274,17 @@ run_fetcher() { # fetcher member args...
   shift 2
   node_bin=$(node_exe) || { say "[$member] errore: node non nel PATH"; return 1; }
   if [ -t 1 ]; then # lanciato a mano: output anche a video
-    ( cd "$site_wt" && CLOUDSDK_CONFIG="$gcloud_cfg" RESIDENTIAL_ROLE="$role" RESIDENTIAL_HOST="$host_name" RESIDENTIAL_MEMBER="$member" RESIDENTIAL_BUDGET_FILE="$budget_file" "$node_bin" "$fetcher" "$@" </dev/null ) 2>&1 | /usr/bin/tee -a "$log_file"
+    ( cd "$site_wt" && CLOUDSDK_CONFIG="$gcloud_cfg" RESIDENTIAL_ROLE="${member_role:-$role}" RESIDENTIAL_HOST="$host_name" RESIDENTIAL_MEMBER="$member" RESIDENTIAL_BUDGET_FILE="$budget_file" "$node_bin" "$fetcher" "$@" </dev/null ) 2>&1 | /usr/bin/tee -a "$log_file"
     return "${PIPESTATUS[0]}"
   fi
-  ( cd "$site_wt" && CLOUDSDK_CONFIG="$gcloud_cfg" RESIDENTIAL_ROLE="$role" RESIDENTIAL_HOST="$host_name" RESIDENTIAL_MEMBER="$member" RESIDENTIAL_BUDGET_FILE="$budget_file" "$node_bin" "$fetcher" "$@" </dev/null ) >>"$log_file" 2>&1
+  ( cd "$site_wt" && CLOUDSDK_CONFIG="$gcloud_cfg" RESIDENTIAL_ROLE="${member_role:-$role}" RESIDENTIAL_HOST="$host_name" RESIDENTIAL_MEMBER="$member" RESIDENTIAL_BUDGET_FILE="$budget_file" "$node_bin" "$fetcher" "$@" </dev/null ) >>"$log_file" 2>&1
 }
 
 # Ruolo secondary: la copia su GCS e' abbastanza fresca da saltare il membro?
 # Ritorna 0 = salta (fresca), 1 = scarica; `fresh_reason` dice perche'.
 fresh_reason=''
-member_copy_is_fresh() { # member
-  local member=$1 pointer verdict node_bin gcloud_bin
+member_copy_is_fresh() { # member [limite in ore, default AR_SECONDARY_FRESH_H]
+  local member=$1 limit=${2:-$secondary_fresh_h} pointer verdict node_bin gcloud_bin
   fresh_reason=''
   node_bin=$(node_exe) || { fresh_reason="node non nel PATH, non posso leggere la copia"; return 1; }
   if [ ! -d "$gcloud_cfg" ]; then
@@ -286,7 +296,7 @@ member_copy_is_fresh() { # member
     fresh_reason="latest.json assente o illeggibile su gs://$bucket/residential/$member/"
     return 1
   fi
-  if ! verdict=$(printf '%s' "$pointer" | FRESH_H="$secondary_fresh_h" "$node_bin" -e '
+  if ! verdict=$(printf '%s' "$pointer" | FRESH_H="$limit" "$node_bin" -e '
     let raw = "";
     process.stdin.on("data", (c) => { raw += c; });
     process.stdin.on("end", () => {
@@ -309,10 +319,10 @@ member_copy_is_fresh() { # member
 $verdict
 EOF
   if [ "$state" = fresh ]; then
-    fresh_reason="copia di ${age} h (host $src_host, ruolo $src_role), entro il limite di ${secondary_fresh_h} h"
+    fresh_reason="copia di ${age} h (host $src_host, ruolo $src_role), entro il limite di ${limit} h"
     return 0
   fi
-  fresh_reason="copia di ${age} h (host $src_host, ruolo $src_role), oltre il limite di ${secondary_fresh_h} h"
+  fresh_reason="copia di ${age} h (host $src_host, ruolo $src_role), oltre il limite di ${limit} h"
   return 1
 }
 
@@ -388,21 +398,45 @@ cmd_run() {
     say "errore: $(printf '%s' "$list" | /usr/bin/tr '\n' ' ' | /usr/bin/cut -c1-300)"
     return 1
   fi
+  # Ruoli per famiglia dal registro: `<member>\t<primary|secondary|->\t<ore|->`. Un errore (sito senza
+  # --roles, etichetta non valida) non ferma il giro: vale il ruolo della macchina per tutti.
+  local roles='' roles_out
+  if roles_out=$(cd "$site_wt" && "$node_bin" "$registry_rel" --roles --host "$host_name" 2>&1); then
+    roles=$roles_out
+  else
+    say "ruoli per famiglia non disponibili (host $host_name), uso il ruolo $role per tutti: $(printf '%s' "$roles_out" | /usr/bin/tr '\n' ' ' | /usr/bin/cut -c1-200)"
+  fi
+  local eff eff_role eff_hours member_fresh_h tag
   while IFS=$'\t' read -r member fetcher; do
     [ -n "$member" ] || continue
     if [ -n "$member_filter" ] && [ "$member" != "$member_filter" ]; then
       continue
     fi
     n_seen=$((n_seen + 1))
-    if [ "$role" = secondary ]; then
-      if member_copy_is_fresh "$member"; then
-        say "[$member] salto (secondary): $fresh_reason"
+    member_role=$role
+    member_fresh_h=$secondary_fresh_h
+    tag=''
+    if [ -n "$roles" ]; then
+      eff=$(printf '%s\n' "$roles" | /usr/bin/awk -F'\t' -v m="$member" '$1 == m { print $2 " " $3; exit }')
+      eff_role=${eff%% *}
+      eff_hours=${eff#* }
+      case "$eff_role" in
+        primary|secondary)
+          member_role=$eff_role
+          tag=' per famiglia'
+          case "$eff_hours" in ''|-|*[!0-9]*) ;; *) member_fresh_h=$eff_hours ;; esac
+          ;;
+      esac
+    fi
+    if [ "$member_role" = secondary ]; then
+      if member_copy_is_fresh "$member" "$member_fresh_h"; then
+        say "[$member] salto (secondary$tag): $fresh_reason"
         n_skip=$((n_skip + 1))
         continue
       fi
-      say "[$member] scarico (secondary): $fresh_reason"
+      say "[$member] scarico (secondary$tag): $fresh_reason"
     else
-      say "[$member] scarico (primary: sempre)"
+      say "[$member] scarico (primary$tag: sempre)"
     fi
     run_member "$member" "$fetcher" "$dry"
     code=$?
