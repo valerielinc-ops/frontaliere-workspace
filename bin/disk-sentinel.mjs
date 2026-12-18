@@ -16,10 +16,11 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { discoverGit, readProcesses } from './agent-orphan-reaper.mjs';
+import { diskLogDir, GIB, mainWorkspace, measureFreeBytes } from './host-disk.mjs';
+import { INVENTORY_INTERVAL_S, measureInventory, syncDiskIssue } from './host-disk-inventory.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_WORKSPACE = resolve(SCRIPT_DIR, '..');
-const GIB = 1024 ** 3;
 const SIX_HOURS_S = 6 * 60 * 60;
 const THREE_DAYS_S = 72 * 60 * 60;
 const NOTIFY_COOLDOWN_S = SIX_HOURS_S;
@@ -107,15 +108,6 @@ function runGitVersion(gitBin, runCommand) {
 
 function versionAtLeast(version, major, minor) {
   return Boolean(version && (version[0] > major || (version[0] === major && version[1] >= minor)));
-}
-
-function measureFreeBytes(root, runCommand, dfBin = '/bin/df') {
-  const result = runCommand(dfBin, ['-kP', root]);
-  if (result.status !== 0) return null;
-  const rows = result.stdout.trim().split(/\r?\n/);
-  const fields = rows.at(-1)?.trim().split(/\s+/) || [];
-  const availableBlocks = Number(fields[3]);
-  return Number.isFinite(availableBlocks) && availableBlocks >= 0 ? availableBlocks * 1024 : null;
 }
 
 function measureSwap(runCommand, sysctlBin = '/usr/sbin/sysctl') {
@@ -277,6 +269,9 @@ function readState(statePath, fs) {
     return {
       lastNotifications: state.lastNotifications && typeof state.lastNotifications === 'object' ? state.lastNotifications : {},
       seenLazyFetch: Array.isArray(state.seenLazyFetch) ? state.seenLazyFetch : [],
+      inventory: state.inventory,
+      issueMutation: state.issueMutation,
+      lastHealthyIssueCheck: state.lastHealthyIssueCheck,
     };
   } catch {
     return { lastNotifications: {}, seenLazyFetch: [] };
@@ -413,7 +408,7 @@ export async function runDiskSentinel(options = {}) {
   };
   const workspaceRoot = options.workspaceRoot || DEFAULT_WORKSPACE;
   const homeDir = options.homeDir || homedir();
-  const logDir = options.logDir || join(homeDir, 'Library', 'Logs', 'frontaliere');
+  const logDir = options.logDir || diskLogDir(homeDir);
   const tsvPath = options.tsvPath || join(logDir, 'disk-sentinel.tsv');
   const alertPath = options.alertPath || join(logDir, 'disk-sentinel.alert');
   const statePath = options.statePath || join(logDir, 'disk-sentinel.state.json');
@@ -448,7 +443,28 @@ export async function runDiskSentinel(options = {}) {
     sitePackBytes: measured.sitePackBytes ?? null,
     multiPackIndexMtime: measured.multiPackIndexMtime ?? '',
   };
-  appendSample(tsvPath, timestamp, nowMetrics, health, fs);
+
+  let issueStatus;
+  if (options.inventoryEnabled ?? !options.metrics) {
+    if (!state.inventory || nowEpoch - state.inventory.measuredAt >= INVENTORY_INTERVAL_S) {
+      state.inventory = measureInventory({ homeDir, workspaceRoot, nowEpoch, runCommand });
+      delete state.lastHealthyIssueCheck;
+    }
+    const unhealthy = nowMetrics.freeBytes !== null && nowMetrics.freeBytes < 10 * GIB
+      || state.inventory.alerts.length > 0;
+    if (unhealthy) delete state.lastHealthyIssueCheck;
+    if (!state.lastHealthyIssueCheck) {
+      const issue = syncDiskIssue({
+        homeDir, freeBytes: nowMetrics.freeBytes, inventory: state.inventory, nowEpoch, runCommand,
+        shortHost: options.shortHost, previous: state.issueMutation,
+      });
+      issueStatus = issue.status;
+      if (issue.mutation) state.issueMutation = issue.mutation;
+      if (['healthy', 'closed'].includes(issue.status)) state.lastHealthyIssueCheck = nowEpoch;
+    } else {
+      issueStatus = 'healthy';
+    }
+  }
 
   const alerts = deriveAlerts({ metrics: nowMetrics, health, newLazyFindings, nowEpoch });
   const notify = options.notify || ((type, message) => defaultNotify(type, message, runCommand));
@@ -494,12 +510,18 @@ export async function runDiskSentinel(options = {}) {
   }
 
   state.seenLazyFetch = [...seen].slice(-1000);
-  writeState(statePath, state, fs);
-  return { timestamp, metrics: nowMetrics, alerts, newLazyFindings, notificationResults, tsvPath, alertPath };
+  try {
+    writeState(statePath, state, fs);
+    appendSample(tsvPath, timestamp, nowMetrics, health, fs);
+  } catch (error) {
+    if (error.code !== 'ENOSPC') throw error;
+    process.stderr.write(`disk-sentinel: ENOSPC durante il salvataggio, issue=${issueStatus}\n`);
+  }
+  return { timestamp, metrics: nowMetrics, alerts, newLazyFindings, notificationResults, tsvPath, alertPath, inventory: state.inventory, issueStatus };
 }
 
 function usage() {
-  return 'uso: disk-sentinel [--help]\nRegistra una misura TSV e aggiorna gli allarmi locali; non modifica Git o processi.';
+  return 'uso: disk-sentinel [--help]\nRegistra la misura TSV e riconcilia gli allarmi locali e GitHub.';
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -512,6 +534,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     process.stderr.write(`${usage()}\n`);
     process.exit(64);
   }
-  const result = await runDiskSentinel();
+  const result = await runDiskSentinel({ workspaceRoot: mainWorkspace(DEFAULT_WORKSPACE) });
   process.stdout.write(`disk-sentinel timestamp=${result.timestamp} alerts=${result.alerts.map((alert) => alert.type).join(',') || 'none'}\n`);
+  process.stdout.write(`issue=${result.issueStatus}\n`);
+  for (const alert of result.inventory?.alerts ?? []) process.stdout.write(`- ${alert}\n`);
+  for (const path of result.inventory?.incomplete ?? []) process.stderr.write(`misura parziale: ${path}\n`);
 }

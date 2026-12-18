@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { launchDiskError } from './host-disk.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   LEASE_START_GRACE_MS,
@@ -27,6 +28,7 @@ import {
 } from './agent-resource-guard.mjs';
 
 const DEAD_PID = 2 ** 22 + 12345;
+const healthySnapshot = () => ({ freePercent: 50, pressureLevel: 1 });
 
 const guardScript = fileURLToPath(new URL('./agent-resource-guard.mjs', import.meta.url));
 const waitingSession = `
@@ -53,7 +55,7 @@ function llmFixture(t) {
       process.execPath, '-e', command, '--', ...args,
     ], {
       cwd: runtime,
-      env: { ...process.env, FRONTALIERE_AGENT_RUNTIME_DIR: runtime },
+      env: { ...process.env, FRONTALIERE_AGENT_RUNTIME_DIR: runtime, FRONTALIERE_MIN_FREE_GIB: '0' },
       timeout: 15_000,
     });
     let stdout = '';
@@ -267,7 +269,7 @@ test('guardPre ammette un comando pesante dopo un lease orfano e respinge in cod
     assert.match(held.reason, /in coda da \d+s senza turno/);
 
     writeObserverStatus(runtime, 'held', true);
-    const after = guardPre(info, process.cwd(), { maxWaitMs: 50, pollMs: 10, observerAlive: () => false });
+    const after = guardPre(info, process.cwd(), { maxWaitMs: 50, pollMs: 10, observerAlive: () => false, readSnapshot: healthySnapshot });
     assert.equal(after.allowed, true);
     assert.equal(JSON.parse(readFileSync(path.join(runtime, 'heavy-lease.json'), 'utf8')).id, after.id);
   } finally {
@@ -450,7 +452,7 @@ test('un comando pesante che cambia directory viene chiuso dal suo PostToolUse e
     sessionId: 'mine',
     toolCallId: '',
   };
-  const pre = guardPre(before, process.cwd(), { maxWaitMs: 50, pollMs: 10 });
+  const pre = guardPre(before, process.cwd(), { maxWaitMs: 50, pollMs: 10, readSnapshot: healthySnapshot });
   assert.equal(pre.allowed, true);
   assert.equal(pre.classification.heavy, true);
   assert.equal(JSON.parse(readFileSync(path.join(runtime, 'heavy-lease.json'), 'utf8')).id, pre.id);
@@ -475,7 +477,7 @@ test('il post di un altro comando della stessa sessione non chiude il pending e 
     sessionId: 'mine',
     toolCallId: '',
   };
-  const pre = guardPre(running, process.cwd(), { maxWaitMs: 50, pollMs: 10 });
+  const pre = guardPre(running, process.cwd(), { maxWaitMs: 50, pollMs: 10, readSnapshot: healthySnapshot });
   assert.equal(pre.allowed, true);
 
   const stray = guardPost({ ...running, command: 'printf ok', cwd: '/workspace/sito' }, process.cwd());
@@ -903,3 +905,28 @@ test('il bypass del proprietario salta anche il blocco degli oid nei cloni parzi
   process.env.FRONTALIERE_RESOURCE_GUARD_BYPASS = '1';
   assert.equal(guardPre(info, ctx.root).allowed, true);
 }))));
+
+test('il runner rifiuta disco sotto soglia prima del lease, anche in riserva', (t) => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'frontaliere-low-disk-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const runtime = path.join(home, 'runtime');
+  const log = path.join(home, 'Library', 'Logs', 'frontaliere');
+  const largest = Array.from({ length: 5 }, (_, i) => ({ path: `~/Downloads/scarto-${i}`, bytes: 1024 ** 3 - i }));
+  mkdirSync(log, { recursive: true });
+  writeFileSync(path.join(log, 'disk-sentinel.state.json'), JSON.stringify({ inventory: { largest } }));
+  for (const flags of [[], ['--reserve']]) {
+    const result = spawnSync(process.execPath, [guardScript, '--run-llm', ...flags, '--', process.execPath, '-e', 'console.log("launched")'], {
+      env: { ...process.env, HOME: home, FRONTALIERE_MIN_FREE_GIB: '1000000000', FRONTALIERE_AGENT_RUNTIME_DIR: runtime },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 75, result.stderr);
+    assert.equal(result.stdout, '');
+    const [summary, ...details] = result.stderr.trimEnd().split('\n');
+    assert.match(summary, /^✖ disco: \d+\.\d+ GiB liberi < 1000000000 GiB$/);
+    assert.deepEqual(details.map((line) => line.trim().split(':')[0]), largest.map((entry) => entry.path));
+    assert.equal(existsSync(runtime), false);
+  }
+  const free = (gib) => () => ({ status: 0, stdout: `Filesystem 1024-blocks Used Available Capacity Mounted on\ndata 999 33 ${gib * 1024 ** 2} 90% /\n` });
+  assert.match(launchDiskError({ workspace: home, homeDir: home, env: {}, runCommand: free(14) }), /14\.00 GiB liberi < 15 GiB/);
+  assert.equal(launchDiskError({ workspace: home, homeDir: home, env: {}, runCommand: free(15) }), null);
+});

@@ -57,7 +57,7 @@ async function within(promise, ms) {
 async function run(args, verify) {
   const runtime = await mkdtemp(join(tmpdir(), 'agent-session-termination-'));
   const runner = spawn(process.execPath, [guard, '--run-llm', ...args], {
-    env: { ...process.env, FRONTALIERE_AGENT_RUNTIME_DIR: runtime },
+    env: { ...process.env, FRONTALIERE_AGENT_RUNTIME_DIR: runtime, FRONTALIERE_MIN_FREE_GIB: '0' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const closed = once(runner, 'close');

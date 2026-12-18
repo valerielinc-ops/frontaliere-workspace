@@ -209,7 +209,12 @@ risposta ancora necessaria restano espliciti, senza promettere autonomia totale.
 - I lanci LLM non interattivi passano da
   `node ~/Projects/frontaliere/bin/agent-resource-guard.mjs --run-llm -- <comando>`:
   gli slot sono due per macchina, condivisi tra root e worktree, ed esito 75
-  significa occupato.
+  significa slot occupato o spazio insufficiente sul volume dati.
+- Non lavorare in `~/Downloads` né in cartelle improvvisate in
+  `~/.local/share`. Usa `bin/agent-scratch <nome>` per gli scarti.
+  Quando dismetti una traccia, cancella i dati locali o spostali su GCS nella
+  stessa modifica, oppure registrali con una scadenza in
+  `config/host-data-dirs.json`.
 - Per verificare una patch contro un base senza toccare checkout o indice usa
   `bin/verify-patch-index.mjs`. Per quel controllo non usare `git archive`
   dell'intero repository né un clone ricostruito: consumano spazio inutilmente.
