@@ -340,7 +340,7 @@ run_member() { # member fetcher dry
     case "$code" in
       0) say "[$member] giro riuscito (tentativo $attempt)"; break ;;
       3) say "[$member] giro fermo: challenge anti-bot (exit 3), nessun ritentativo"; break ;;
-      4) say "[$member] giro fermo: copia incompleta, non caricata (exit 4), nessun ritentativo"; break ;;
+      4) say "[$member] giro fermo: copia incompleta (exit 4; upload del parziale secondo il log del fetcher), nessun ritentativo"; break ;;
       *)
         if [ "$attempt" -ge 2 ]; then
           say "[$member] giro fallito (exit $code) dopo $attempt tentativi"
