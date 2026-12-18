@@ -867,7 +867,24 @@ vengono rimossi solo `tmp_pack_*` e `tmp_idx_*` più vecchi di sei ore che
 `~/.codex/packages/app-server-daemon/releases`, il reaper segnala in dry-run e
 rimuove con `--apply` le release versionate che non sono `current`, non sono
 nel comando di un processo vivo dell'utente e non rientrano nelle due versioni
-più recenti. Ogni rimozione viene registrata nel log. Il marker
+più recenti. Ogni rimozione viene registrata nel log. `bin/agent-scratch <nome>` crea e
+stampa una sottocartella privata UTC di `~/.local/state/frontaliere/scratch/`.
+Il reaper propone la rimozione solo se la data nel nome e la mtime hanno
+entrambe più di sette giorni e `lsof` conferma che la cartella è libera.
+Usa questa directory per gli scarti. Non lavorare in `~/Downloads` o in
+cartelle improvvisate in `~/.local/share`. Alla dismissione di una traccia,
+cancella i dati locali o spostali su GCS nella stessa modifica, oppure
+registrali con una scadenza in `config/host-data-dirs.json`.
+
+Nei worktree di sito e corpus il reaper considera solo checkout con più di
+tre giorni, puliti e senza processi con cwd al loro interno. Controlla se la
+punta è già in `origin/main`. Per un ramo remoto assente può attestare uno
+squash con una PR fusa che riporti la stessa punta locale e un merge presente
+nel main remoto. Se il vecchio remoto del corpus è irraggiungibile, conta
+solo l'ultimo `origin/main` noto. In apply rimuove il worktree via Git e
+poi elimina il ramo locale se punta ancora allo stesso commit.
+
+Il marker
 `~/.local/state/frontaliere/agent-orphan-reaper.disabled` sospende il reaper.
 
 ```bash
@@ -881,7 +898,23 @@ rm ~/.local/state/frontaliere/agent-orphan-reaper.disabled
 `~/Library/Logs/frontaliere/disk-sentinel.tsv`: spazio disponibile sul volume
 dati, swap usato/totale, pressione memoria stimata da `memory_pressure`, pack
 del sito, mtime del multi-pack-index e campi presenti in
-`~/.local/state/frontaliere/git-maintenance-health`. Le misure non usano `du`.
+`~/.local/state/frontaliere/git-maintenance-health`. La misura ogni 15 minuti non usa `du`.
+Una volta al giorno la sentinella usa `du -k -d 1` con priorità ridotta su
+`~/Downloads`, sulle directory `frontaliere` in `~/.local/share` e
+`~/.local/state` e sui worktree di sito e corpus. Le segnalazioni coprono le
+directory non registrate oltre 1 GiB nelle due directory persistenti, le
+voci presenti oltre la data di scadenza UTC, Downloads oltre 5 GiB e i
+worktree oltre 15 GiB complessivi. Lo stato locale conserva le cinque
+sottocartelle più grandi. Il guard controlla il volume dati prima di ogni
+`--run-llm`, compresa la riserva, e blocca sotto 15 GiB con codice 75.
+`FRONTALIERE_MIN_FREE_GIB` configura la soglia.
+
+Con meno di 10 GiB liberi o con una segnalazione la sentinella riconcilia
+l'issue `Disco: <host corto>` nel sito via shim del coordinatore. Al ritorno
+sopra 20 GiB la chiude se l'inventario è recente, completo e senza
+segnalazioni. Le mutazioni distano almeno sei ore e un nuovo problema
+riapre la stessa issue. Le scadenze del registro generano un avviso.
+
 Il TSV include anche i campi health prefissati `articles_` del corpus.
 `disk-sentinel.alert` conserva l'ultimo report con notifiche macOS, al massimo
 una ogni sei ore per tipo: meno di 10 GiB liberi, swap oltre il 75%, un nuovo

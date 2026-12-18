@@ -1,0 +1,192 @@
+{
+  "share": {
+    "audits": {
+      "purpose": "Risultati delle verifiche operative"
+    },
+    "backup-corpus-20261129": {
+      "purpose": "Backup di ripristino del corpus",
+      "expiresOn": "2027-01-17"
+    },
+    "backup-corpus-mac-agenti-20261129": {
+      "purpose": "Backup del corpus proveniente dal Mac agenti",
+      "expiresOn": "2027-01-17"
+    },
+    "backup-shard-20261129": {
+      "purpose": "Backup di ripristino degli shard",
+      "expiresOn": "2027-01-17"
+    },
+    "compila-candidatura": {
+      "purpose": "Dati di lavoro del compilatore candidature"
+    },
+    "consolato-article14": {
+      "purpose": "Dati della verifica articolo 14",
+      "expiresOn": "2026-12-31"
+    },
+    "consolato-copia-giornaliera": {
+      "purpose": "Copia giornaliera della traccia dismessa",
+      "expiresOn": "2026-12-31"
+    },
+    "consolato-kit.kkYvXEzT": {
+      "purpose": "Kit temporaneo della traccia dismessa",
+      "expiresOn": "2026-12-31"
+    },
+    "consolato-replica-20261212": {
+      "purpose": "Replica di recupero della traccia dismessa",
+      "expiresOn": "2026-12-31"
+    },
+    "consolato-riscontro20": {
+      "purpose": "Dati di riscontro della traccia dismessa",
+      "expiresOn": "2026-12-31"
+    },
+    "continuity-snapshots": {
+      "purpose": "Snapshot di continuità operativa"
+    },
+    "corpus-account-backup": {
+      "purpose": "Backup del corpus per cambio account"
+    },
+    "corpus-account-mirror": {
+      "purpose": "Mirror locale del corpus"
+    },
+    "crawler-pilot": {
+      "purpose": "Dati del crawler pilota"
+    },
+    "eval-evidence-20261128": {
+      "purpose": "Evidenze della valutazione di novembre",
+      "expiresOn": "2027-01-17"
+    },
+    "forgejo-engine-cadence": {
+      "purpose": "Dati del laboratorio di cadenza Forgejo"
+    },
+    "forgejo-lab-recovery": {
+      "purpose": "Materiale di ripristino del laboratorio Forgejo"
+    },
+    "github-coordinator": {
+      "purpose": "Code e stato persistente del coordinatore GitHub"
+    },
+    "node-v26.13.0": {
+      "purpose": "Runtime Node per i servizi del Mac agenti"
+    },
+    "operator": {
+      "purpose": "Dati persistenti di Operator"
+    },
+    "operator-cloud-billing": {
+      "purpose": "Raccolta dei costi cloud di Operator"
+    },
+    "operator-eval-integr2": {
+      "purpose": "Dati della valutazione di integrazione",
+      "expiresOn": "2027-01-17"
+    },
+    "operator-fleet": {
+      "purpose": "Dati operativi della flotta"
+    },
+    "operator-kpi": {
+      "purpose": "Indicatori operativi"
+    },
+    "operator-kpi-sources": {
+      "purpose": "Sorgenti degli indicatori operativi"
+    },
+    "operator-llm-collector": {
+      "purpose": "Raccolta delle misure LLM"
+    },
+    "pr-body-drafts": {
+      "purpose": "Bozze operative delle pull request"
+    },
+    "recovery-nanako-20261129": {
+      "purpose": "Dati per il recupero del corpus di novembre",
+      "expiresOn": "2027-01-17"
+    },
+    "residential-runner": {
+      "purpose": "Dati del runner residenziale"
+    },
+    "retired-social-publisher-archive-2026-12-07": {
+      "purpose": "Archivio del pubblicatore social dismesso",
+      "expiresOn": "2027-01-17"
+    },
+    "revenue-investigation-20261001": {
+      "purpose": "Dati dell’indagine sui ricavi di ottobre",
+      "expiresOn": "2027-01-17"
+    },
+    "swiss-runner": {
+      "purpose": "Dati del runner svizzero"
+    },
+    "xirp-removal-backup-20261127": {
+      "purpose": "Backup precedente alla rimozione XIRP",
+      "expiresOn": "2027-01-17"
+    }
+  },
+  "state": {
+    "activation-backup-20261129": {
+      "purpose": "Backup dello stato di attivazione di novembre",
+      "expiresOn": "2027-01-17"
+    },
+    "activation-backup-20261218": {
+      "purpose": "Backup dello stato di attivazione di dicembre",
+      "expiresOn": "2027-01-17"
+    },
+    "archivio": {
+      "purpose": "Archivio di stato operativo"
+    },
+    "braccia": {
+      "purpose": "Stato dei bracci agentici"
+    },
+    "job-alert-audit-20261102": {
+      "purpose": "Stato dell’audit delle notifiche lavoro",
+      "expiresOn": "2027-01-17"
+    },
+    "kpi-backfill-backup-20261129": {
+      "purpose": "Backup precedente al backfill degli indicatori",
+      "expiresOn": "2027-01-17"
+    },
+    "operator": {
+      "purpose": "Stato locale di Operator"
+    },
+    "operator-business-reports": {
+      "purpose": "Stato dei rapporti operativi"
+    },
+    "operator-cloud-billing": {
+      "purpose": "Stato della raccolta costi cloud"
+    },
+    "operator-cloudflare-costs": {
+      "purpose": "Stato della raccolta costi Cloudflare"
+    },
+    "operator-eval-attempts": {
+      "purpose": "Stato dei tentativi di valutazione"
+    },
+    "operator-eval-cwd": {
+      "purpose": "Directory di lavoro delle valutazioni"
+    },
+    "operator-eval-integr2": {
+      "purpose": "Stato della valutazione di integrazione",
+      "expiresOn": "2027-01-17"
+    },
+    "operator-fleet": {
+      "purpose": "Stato della flotta"
+    },
+    "operator-kpi": {
+      "purpose": "Stato degli indicatori operativi"
+    },
+    "operator-kpi-sources": {
+      "purpose": "Stato delle sorgenti degli indicatori"
+    },
+    "operator-llm-collector": {
+      "purpose": "Stato della raccolta delle misure LLM"
+    },
+    "operator-llm-usage": {
+      "purpose": "Contatori di utilizzo LLM"
+    },
+    "operator-payment-fees": {
+      "purpose": "Stato della raccolta commissioni di pagamento"
+    },
+    "operator-probe-20261218": {
+      "purpose": "Stato della verifica Operator di dicembre",
+      "expiresOn": "2026-12-31"
+    },
+    "operator-staging-fase2": {
+      "purpose": "Stato temporaneo della seconda fase di staging",
+      "expiresOn": "2027-01-17"
+    },
+    "scratch": {
+      "purpose": "Scarti con scadenza individuale di sette giorni gestita dal reaper"
+    }
+  }
+}

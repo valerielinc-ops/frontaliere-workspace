@@ -6,4 +6,9 @@ node_bin=$(command -v node 2>/dev/null) || {
   printf '%s\n' 'disk-sentinel: node non trovato nel PATH' >&2
   exit 69
 }
+if [[ -x /usr/bin/lockf && $# == 0 ]]; then
+  log_dir="$HOME/Library/Logs/frontaliere"
+  mkdir -p "$log_dir" || exit 1
+  exec /usr/bin/lockf -k -t 0 "$log_dir/disk-sentinel.lock" "$node_bin" "$script_dir/disk-sentinel.mjs"
+fi
 exec "$node_bin" "$script_dir/disk-sentinel.mjs" "$@"

@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -721,5 +722,200 @@ esac
     assert.match(launchCalls(), /bootout ch\.frontaliere\.git-partial-compact/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('scratch: crea una directory privata e rimuove solo scarti scaduti e liberi', async (t) => {
+  const home = tempDir('disk-scratch-');
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const scratch = join(ROOT, 'bin', 'agent-scratch');
+  const env = { ...process.env, HOME: home };
+  assert.equal(spawnSync(scratch, ['../esterno'], { env }).status, 64);
+  const created = spawnSync(scratch, ['recupero'], { env, encoding: 'utf8' });
+  assert.equal(created.status, 0, created.stderr);
+  assert.match(created.stdout, /scratch\/\d{8}-recupero-[\da-zA-Z]{8}\/\n$/);
+  const root = dirname(created.stdout.trim());
+  const clock = Date.now() + 8 * 86400_000;
+  const recent = new Date(clock - 86400_000);
+  for (const name of ['20000101-old-aaaaaaaa', '20000101-open-bbbbbbbb',
+    '20000101-touched-cccccccc', '20000101-unknown-dddddddd', '20000231-invalid-eeeeeeee']) {
+    mkdirSync(join(root, name));
+  }
+  utimesSync(join(root, '20000101-touched-cccccccc'), recent, recent);
+  utimesSync(created.stdout.trim(), recent, recent);
+  symlinkSync(home, join(root, '20000101-link-ffffffff'));
+  function fakeLsof(bin, args) {
+    if (bin === 'fake-lsof' && args.includes('+D')) {
+      if (args.at(-1).includes('-open-')) return { status: 0, stdout: '100\n', stderr: '' };
+      if (args.at(-1).includes('-unknown-')) return { status: 1, stdout: '', stderr: 'errore lsof' };
+    }
+    return { status: 1, stdout: '', stderr: '' };
+  }
+  const options = reaperOptions(home, { nowMs: clock, runCommand: fakeLsof });
+  const expected = join(root, '20000101-old-aaaaaaaa');
+  const dry = await runReaper(options);
+  assert.deepEqual(dry.actions.filter((entry) => entry.target === 'scratch'), [{ action: 'would_delete', target: 'scratch', path: expected }]);
+  assert.ok(existsSync(expected));
+  const applied = await runReaper({ ...options, apply: true });
+  assert.deepEqual(applied.actions.filter((entry) => entry.target === 'scratch'), [{ action: 'delete', target: 'scratch', path: expected }]);
+  assert.ok(!existsSync(expected));
+  assert.equal(readdirSync(root).length, 6);
+  assert.match(readFileSync(options.logPath, 'utf8'), /"action":"delete","target":"scratch"/);
+});
+
+test('la sentinella misura cinque radici una volta al giorno e riusa una sola issue', async (t) => {
+  const home = tempDir('disk-issue-');
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const workspace = join(home, 'Projects', 'frontaliere');
+  const downloads = join(home, 'Downloads');
+  const share = join(home, '.local', 'share', 'frontaliere');
+  const state = join(home, '.local', 'state', 'frontaliere');
+  const site = join(workspace, 'frontaliere-si-o-no', '.claude', 'worktrees');
+  const corpus = join(workspace, 'frontaliere-articles', '.claude', 'worktrees');
+  const roots = [downloads, share, state, site, corpus];
+  for (const path of [...roots, join(share, 'consolato-article14')]) mkdirSync(path, { recursive: true });
+  let overloaded = true;
+  let incomplete = false;
+  let measured = [];
+  let mutations = [];
+  let issue = null;
+  let now = NOW / 1000;
+  const title = 'Disco: agent-fixture';
+  const empty = { status: 0, stdout: '', stderr: '' };
+  const runCommand = (bin, args) => {
+    if (bin === '/usr/bin/nice') {
+      const root = args.at(-1);
+      assert.deepEqual(args.slice(0, -1), ['-n', '10', '/usr/bin/du', '-k', '-d', '1']);
+      measured.push(root);
+      const total = overloaded ? { [downloads]: 6, [site]: 10, [corpus]: 6, [share]: 4 }[root] ?? 0 : 0;
+      const child = overloaded && root === share ? `${2 * GIB / 1024}\t${share}/sconosciuta\n` : '';
+      return { ...empty, status: incomplete && root === downloads ? 1 : 0, stdout: `${child}${total * GIB / 1024}\t${root}\n` };
+    }
+    assert.equal(bin, join(home, '.local', 'bin', 'gh'));
+    assert.equal(args[0], 'issue');
+    assert.deepEqual(args.slice(-2), ['--repo', 'valerielinc-ops/frontaliere-si-o-no']);
+    if (args[1] === 'list') return { ...empty, stdout: JSON.stringify(issue ? [issue] : []) };
+    if (args[1] === 'view') return { ...empty, stdout: JSON.stringify(issue) };
+    mutations.push(args);
+    issue = { number: 123, title, state: args[1] === 'close' ? 'CLOSED' : 'OPEN', updatedAt: new Date(now * 1000).toISOString() };
+    return { ...empty, stdout: 'https://example.test/owner/repo/issues/123\n' };
+  };
+  const run = (gib) => runDiskSentinel({
+    homeDir: home, workspaceRoot: workspace, nowEpoch: now, gitBin: 'fake-git',
+    metrics: { freeBytes: gib * GIB }, notify: () => true,
+    inventoryEnabled: true, shortHost: 'agent-fixture', runCommand,
+  });
+  const first = await run(9);
+  assert.equal(first.issueStatus, 'created');
+  assert.deepEqual(measured, roots);
+  assert.deepEqual(first.inventory.largest, [{ path: '~/.local/share/frontaliere/sconosciuta', bytes: 2 * GIB }]);
+  assert.match(mutations[0].join(' '), /Disco: agent-fixture/);
+  assert.match(mutations[0].join(' '), /Volume dati con 9\.00 GiB liberi/);
+  assert.match(mutations[0].join(' '), /~\/Downloads \(6\.00 GiB\)/);
+  assert.match(mutations[0].join(' '), /sconosciuta \(2\.00 GiB\) senza registrazione/);
+  assert.match(mutations[0].join(' '), /consolato-article14.*scaduta/);
+  assert.match(mutations[0].join(' '), /16\.00 GiB complessivi/);
+  assert.ok(!mutations[0].join(' ').includes(home));
+  now += 3600;
+  assert.equal((await run(12)).issueStatus, 'throttled');
+  assert.equal(measured.length, 5);
+  now += 5 * 3600;
+  assert.equal((await run(19)).issueStatus, 'updated');
+  assert.deepEqual(mutations[1].slice(0, 3), ['issue', 'edit', '123']);
+  overloaded = false;
+  incomplete = true;
+  rmSync(join(share, 'consolato-article14'), { recursive: true });
+  now += 86400;
+  assert.equal((await run(25)).issueStatus, 'idle');
+  assert.equal(issue.state, 'OPEN');
+  incomplete = false;
+  now += 86400;
+  assert.equal((await run(20)).issueStatus, 'idle');
+  assert.equal((await run(21)).issueStatus, 'closed');
+  now += 6 * 3600;
+  assert.equal((await run(8)).issueStatus, 'reopened');
+  assert.deepEqual(mutations.map((args) => args[1]), ['create', 'edit', 'close', 'reopen']);
+  assert.deepEqual(mutations.at(-1).slice(0, 3), ['issue', 'reopen', '123']);
+  assert.match(mutations.at(-1).join(' '), /~\/Downloads \(0\.00 GiB nell’ultima misura\)/);
+});
+
+test('worktree: dry-run e apply reali preservano checkout sporchi, occupati, recenti e commit inediti', async (t) => {
+  const home = realpathSync(tempDir('disk-worktree-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const workspace = join(home, 'workspace');
+  const site = join(workspace, 'frontaliere-si-o-no');
+  const corpus = join(workspace, 'frontaliere-articles');
+  const remote = join(home, 'remote.git');
+  mkdirSync(workspace);
+  const gitResult = (args, options = {}) => spawnSync('git', args, { ...options, encoding: 'utf8' });
+  const git = (...args) => {
+    const result = gitResult(args);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  git('init', '--bare', '--initial-branch=main', remote);
+  git('clone', remote, site);
+  git('-C', site, 'config', 'user.name', 'Test Agent');
+  git('-C', site, 'config', 'user.email', 'agent@example.test');
+  writeFileSync(join(site, '.gitignore'), 'node_modules\n');
+  git('-C', site, 'add', '.gitignore');
+  git('-C', site, 'commit', '-m', 'base');
+  git('-C', site, 'push', 'origin', 'main');
+  git('clone', remote, corpus);
+  git('-C', corpus, 'remote', 'set-url', 'origin', join(home, 'remote-dismesso'));
+  const checkout = (repo, name) => {
+    const path = join(repo, '.claude', 'worktrees', name);
+    git('-C', repo, 'worktree', 'add', '-b', name, path, 'main');
+    return path;
+  };
+  const ready = checkout(site, 'pronta');
+  mkdirSync(join(site, 'node_modules'));
+  symlinkSync(join(site, 'node_modules'), join(ready, 'node_modules'));
+  const legacy = checkout(corpus, 'corpus-fuso');
+  const dirty = checkout(site, 'sporca');
+  const occupied = checkout(site, 'occupata');
+  const recent = checkout(site, 'recente');
+  const unpublished = checkout(site, 'inedita');
+  const squash = checkout(site, 'squash');
+  const squashChanged = checkout(site, 'squash-cambiato');
+  writeFileSync(join(dirty, 'untracked.txt'), 'dati');
+  git('-C', unpublished, 'commit', '--allow-empty', '-m', 'solo locale');
+  git('-C', squash, 'commit', '--allow-empty', '-m', 'pubblicato poi squashato');
+  git('-C', squashChanged, 'commit', '--allow-empty', '-m', 'commit pubblicato');
+  const priorHead = git('-C', squashChanged, 'rev-parse', 'HEAD');
+  git('-C', squashChanged, 'commit', '--allow-empty', '-m', 'commit locale successivo');
+  git('-C', site, 'commit', '--allow-empty', '-m', 'risultato squash');
+  git('-C', site, 'push', 'origin', 'main');
+  const main = git('-C', site, 'rev-parse', 'main');
+  const squashHead = git('-C', squash, 'rev-parse', 'HEAD');
+  const nowMs = Date.now() + 4 * 86400_000;
+  const yesterday = new Date(nowMs - 86400_000);
+  utimesSync(recent, yesterday, yesterday);
+  const runCommand = (bin, args, options) => {
+    if (bin === 'git') return gitResult(args, options);
+    if (bin === 'fake-lsof' && args.includes('cwd')) {
+      return { status: 0, stdout: `p123\0\nfcwd\0n${occupied}/figlio\0\n`, stderr: '' };
+    }
+    if (bin === join(home, '.local', 'bin', 'gh')) {
+      const branch = args[args.indexOf('--head') + 1];
+      const prHead = { squash: squashHead, 'squash-cambiato': priorHead }[branch];
+      return { status: 0, stdout: JSON.stringify(prHead ? [{
+        headRefOid: prHead, isCrossRepository: false, mergeCommit: { oid: main },
+      }] : []), stderr: '' };
+    }
+    return { status: 1, stdout: '', stderr: '' };
+  };
+  const options = reaperOptions(home, { gitBin: 'git', nowMs, runCommand });
+  const dry = await runReaper(options);
+  const eligible = [ready, legacy, squash].sort();
+  assert.deepEqual(dry.actions.filter((action) => action.target === 'worktree').map((action) => action.path).sort(), eligible);
+  assert.ok(eligible.every(existsSync));
+  const applied = await runReaper({ ...options, apply: true });
+  assert.equal(applied.actions.filter((action) => action.target === 'worktree_branch' && action.action === 'delete').length, 3);
+  assert.ok(eligible.every((path) => !existsSync(path)));
+  assert.ok(existsSync(join(site, 'node_modules')));
+  assert.ok([dirty, occupied, recent, unpublished, squashChanged].every(existsSync));
+  for (const [repo, name] of [[site, 'pronta'], [site, 'squash'], [corpus, 'corpus-fuso']]) {
+    assert.equal(gitResult(['-C', repo, 'show-ref', '--verify', '--quiet', `refs/heads/${name}`]).status, 1);
   }
 });

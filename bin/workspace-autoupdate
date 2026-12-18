@@ -311,12 +311,14 @@ reconcile_sentinels_for_target() {
   [ "$head" = "$target" ] || return 0
   if ! g diff --quiet "$target" -- \
     bin/agent-orphan-reaper bin/agent-orphan-reaper.mjs bin/disk-sentinel bin/disk-sentinel.mjs \
+    bin/agent-disk-reaper.mjs bin/host-disk.mjs bin/host-disk-inventory.mjs config/host-data-dirs.json \
     config/launchd/ch.frontaliere.agent-orphan-reaper.plist config/launchd/ch.frontaliere.disk-sentinel.plist; then
     log "sentinelle disco/processi non riconciliate: file locali diversi da origin/main"
     return 0
   fi
   changed=$(g status --porcelain -- \
     bin/agent-orphan-reaper bin/agent-orphan-reaper.mjs bin/disk-sentinel bin/disk-sentinel.mjs \
+    bin/agent-disk-reaper.mjs bin/host-disk.mjs bin/host-disk-inventory.mjs config/host-data-dirs.json \
     config/launchd/ch.frontaliere.agent-orphan-reaper.plist config/launchd/ch.frontaliere.disk-sentinel.plist)
   if [ -n "$changed" ]; then
     log "sentinelle disco/processi non riconciliate: modifiche locali non committate"

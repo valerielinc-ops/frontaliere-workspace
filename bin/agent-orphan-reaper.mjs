@@ -5,6 +5,8 @@ import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { reapDiskResidues } from './agent-disk-reaper.mjs';
+import { mainWorkspace } from './host-disk.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_WORKSPACE = resolve(SCRIPT_DIR, '..');
@@ -94,7 +96,7 @@ export function descendantsOf(rootPid, processes) {
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, ...options });
-  return { status: result.status ?? 1, stdout: result.stdout || '', stderr: result.stderr || '' };
+  return { status: result.status ?? 70, stdout: result.stdout || '', stderr: result.stderr || '' };
 }
 
 export function readProcesses({ psBin = '/bin/ps', runCommand = run } = {}) {
@@ -619,6 +621,10 @@ export async function runReaper(options = {}) {
       path: candidate.path,
     });
   }
+  reapDiskResidues({
+    workspaceRoot, homeDir, nowMs, apply, fs, runCommand, gitBin, lsofBin,
+    record: (action) => record(actions, logPath, action),
+  });
   return { optedOut: false, actions };
 }
 
@@ -636,11 +642,15 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     process.stderr.write(`${usage()}\n`);
     process.exit(64);
   }
-  const result = await runReaper({ apply: args.includes('--apply') });
+  const result = await runReaper({ apply: args.includes('--apply'), workspaceRoot: mainWorkspace(DEFAULT_WORKSPACE) });
   const mode = args.includes('--apply') ? 'apply' : 'dry-run';
   process.stdout.write(`agent-orphan-reaper mode=${mode} opted_out=${result.optedOut} actions=${result.actions.length}\n`);
   for (const action of result.actions) {
-    if (action.target !== 'codex_release' || !['would_delete', 'delete'].includes(action.action)) continue;
-    process.stdout.write(`codex-release action=${action.action} package=${action.package} release=${action.release} path=${action.path}\n`);
+    if (!['would_delete', 'delete'].includes(action.action)) continue;
+    if (action.target === 'codex_release') {
+      process.stdout.write(`codex-release action=${action.action} package=${action.package} release=${action.release} path=${action.path}\n`);
+    } else if (['scratch', 'worktree'].includes(action.target)) {
+      process.stdout.write(`${action.target} action=${action.action} path=${action.path}\n`);
+    }
   }
 }

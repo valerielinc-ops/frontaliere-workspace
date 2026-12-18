@@ -28,6 +28,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { commandRows, matchesObservedProcess } from './agent-command-observer.mjs';
 import { shellExecutableText } from './shell-command-scanner.mjs';
+import { launchDiskError } from './host-disk.mjs';
 
 export const GUARD_VERSION = 1;
 export const DEFAULT_LEASE_TTL_MS = 2 * 60 * 60 * 1000;
@@ -1483,7 +1484,7 @@ export function guardPre(info, workspace = findWorkspace(info.cwd), options = {}
   const { lease } = waited;
   if (waited.waitedMs > 0) appendJson(runtimeDir, { type: 'command_dequeued', id, category: classification.kind, waitedMs: waited.waitedMs, at: now() });
 
-  const snapshot = readHostSnapshot();
+  const snapshot = (options.readSnapshot ?? readHostSnapshot)();
   const pressure = pressureDecision(snapshot);
   if (!isBypassEnabled() && pressure.blocked) {
     removeOwnLease(runtimeDir, id);
@@ -1595,6 +1596,12 @@ async function runLlm(args) {
   if (!validGrace || separator !== '--' || !command[0]) {
     process.stderr.write(`uso: agent-resource-guard.mjs ${RUN_LLM_USAGE}\n`);
     return 2;
+  }
+
+  const diskError = launchDiskError({ workspace: WORKSPACE_FROM_BIN });
+  if (diskError) {
+    process.stderr.write(`${diskError}\n`);
+    return 75;
   }
 
   try {

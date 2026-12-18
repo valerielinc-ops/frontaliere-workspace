@@ -35,6 +35,7 @@ function fixture(t) {
     const env = {
       PATH: process.env.PATH,
       FRONTALIERE_AGENT_RUNTIME_DIR: path.join(root, 'runtime'),
+      FRONTALIERE_MIN_FREE_GIB: '0',
     };
     if (logPath !== null) env.FRONTALIERE_LLM_USAGE_LOG = logPath;
     const child = spawn(process.execPath, [guard, '--run-llm', '--', path.join(root, name),

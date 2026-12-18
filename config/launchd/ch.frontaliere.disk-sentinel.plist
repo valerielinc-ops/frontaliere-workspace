@@ -6,8 +6,7 @@
 	<string>ch.frontaliere.disk-sentinel</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>@@NODE_BIN@@</string>
-		<string>@@WORKSPACE@@/bin/disk-sentinel.mjs</string>
+		<string>@@WORKSPACE@@/bin/disk-sentinel</string>
 	</array>
 	<key>StartInterval</key>
 	<integer>900</integer>

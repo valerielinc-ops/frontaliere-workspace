@@ -1,0 +1,15 @@
+#!/bin/bash
+
+set -eu
+name=${1:-}
+if [[ $# != 1 || ! "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$ ]]; then
+  printf '%s\n' 'uso: agent-scratch <nome> (lettere, cifre, trattini e underscore)' >&2
+  exit 64
+fi
+root="$HOME/.local/state/frontaliere/scratch"
+umask 077
+mkdir -p "$root"
+[[ ! -L "$root" ]] || exit 1
+stamp=$(date -u +%Y%m%d)
+directory=$(mktemp -d "$root/$stamp-$name-XXXXXXXX")
+printf '%s/\n' "$directory"
