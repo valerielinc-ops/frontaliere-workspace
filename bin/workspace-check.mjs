@@ -17,9 +17,10 @@
 // In modalita' Stop hook lo script gira solo in un linked worktree del repo
 // root (non nel checkout condiviso, che contiene file di altri), salta se i
 // file non sono cambiati dall'ultimo esito verde, lascia alla CI i test oltre
-// il budget di tempo e si arrende dopo MAX_ATTEMPTS esiti rossi consecutivi
-// nella stessa sessione: un controllo che non passera' mai non deve tenere
-// occupata la sessione. Codici: 0 = puo' fermarsi, 2 = deve correggere.
+// il budget di tempo e smette di bloccare dopo MAX_ATTEMPTS esiti rossi
+// consecutivi nella stessa sessione (continua a controllare, e un verde azzera
+// il conteggio): un controllo che non passera' mai non deve tenere occupata la
+// sessione. Codici: 0 = puo' fermarsi, 2 = deve correggere.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -191,23 +192,30 @@ function tail(text, count = OUTPUT_TAIL_LINES) {
 }
 
 function runCommand(root, cmd, args, timeoutMs) {
+  // NODE_TEST_CONTEXT arriva quando lo script gira dentro un runner di test e
+  // farebbe eseguire al `node --test` annidato i file come figlio del runner.
+  const { NODE_TEST_CONTEXT, ...env } = process.env;
   const result = spawnSync(cmd, args, {
     cwd: root,
     encoding: 'utf8',
     timeout: timeoutMs,
     maxBuffer: 64 * 1024 * 1024,
-    env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1' },
+    env: { ...env, FORCE_COLOR: '0', NO_COLOR: '1' },
   });
+  const output = `${result.stdout || ''}${result.stderr || ''}`;
   if (result.error?.code === 'ENOENT') return { missing: true };
-  if (result.error?.code === 'ETIMEDOUT' || result.signal === 'SIGTERM') return { timedOut: true, output: `${result.stdout || ''}${result.stderr || ''}` };
-  return { status: result.status, output: `${result.stdout || ''}${result.stderr || ''}` };
+  // Solo il timeout che abbiamo chiesto noi e' un "oltre il budget". Un processo
+  // ucciso da un segnale qualunque (runner, kill di gruppo) e' un fallimento.
+  if (timeoutMs != null && result.error?.code === 'ETIMEDOUT') return { timedOut: true, output };
+  if (result.signal) return { status: null, output: `${output}\n(terminato dal segnale ${result.signal})` };
+  return { status: result.status, output };
 }
 
 /**
  * Esegue i controlli. Restituisce { failures, notes }: una failure blocca,
  * una nota no (strumento assente in locale, test oltre il budget).
  */
-export function runChecks(root, { files, tests, budgetMs = null, groups = null, log = () => {} }) {
+export function runChecks(root, { files, tests, budgetMs = null, groups = null, strictTools = false, log = () => {} }) {
   const failures = [];
   const notes = [];
   for (const check of staticChecks(root, files)) {
@@ -220,7 +228,9 @@ export function runChecks(root, { files, tests, budgetMs = null, groups = null, 
       continue;
     }
     const result = runCommand(root, check.cmd, check.args, 60_000);
-    if (result.missing) {
+    if (result.missing && strictTools) {
+      failures.push({ title: `${check.kind}: ${check.path}`, output: `${check.cmd} non installato` });
+    } else if (result.missing) {
       notes.push(`${check.cmd} non installato: ${check.kind} su ${check.path} resta alla CI`);
     } else if (result.timedOut || result.status !== 0) {
       failures.push({ title: `${check.kind}: ${check.path}`, output: tail(result.output) });
@@ -281,7 +291,9 @@ function cli(argv) {
   const inActions = process.env.GITHUB_ACTIONS === 'true';
   const log = (name) => process.stdout.write(inActions ? `::group::${name}\n::endgroup::\n` : `→ ${name}\n`);
   process.stdout.write(`workspace-check: ${files.length} file cambiati rispetto a ${anchor.slice(0, 12)}, ${tests.length} file di test\n`);
-  const result = runChecks(root, { files, tests, groups: options.all ? SUITE : null, log });
+  // In CI uno strumento assente e' un fallimento: qui non c'e' una CI a cui lasciarlo.
+  const strictTools = inActions || options.all;
+  const result = runChecks(root, { files, tests, groups: options.all ? SUITE : null, strictTools, log });
   const text = report(result);
   if (text) process.stdout.write(`${text}\n`);
   if (result.failures.length) {
@@ -374,12 +386,7 @@ export function stopHook(rawInput, env = process.env, io = STDIO) {
   const path = statePath(payload.session_id, root, env);
   const state = loadState(path);
   const print = fingerprint(root, anchor, files);
-  if (state.fingerprint === print && state.ok) return 0;
-  if (state.gaveUp) return 0;
-  if (state.attempts >= MAX_ATTEMPTS) {
-    writeFileSync(path, JSON.stringify({ ...state, fingerprint: print, gaveUp: true }));
-    return notice(`workspace-check: ${MAX_ATTEMPTS} esiti rossi consecutivi in questa sessione, smetto di bloccare. Riesegui \`node bin/workspace-check.mjs\` prima del merge: la CI PR sanity resta il controllo vincolante.`);
-  }
+  if (state.fingerprint === print && (state.ok || state.gaveUp)) return 0;
 
   let result;
   if (state.fingerprint === print && state.ok === false) {
@@ -393,12 +400,18 @@ export function stopHook(rawInput, env = process.env, io = STDIO) {
   }
 
   if (!result.failures.length) {
-    writeFileSync(path, JSON.stringify({ fingerprint: print, ok: true, attempts: 0, summary: '' }));
+    writeFileSync(path, JSON.stringify({ fingerprint: print, ok: true, attempts: 0, gaveUp: false, summary: '' }));
     return result.notes.length ? notice(`workspace-check verde. ${result.notes.join(' ')}`) : 0;
   }
   const attempts = state.attempts + 1;
   const summary = report(result);
-  writeFileSync(path, JSON.stringify({ fingerprint: print, ok: false, attempts, summary }));
+  // Dopo MAX_ATTEMPTS rossi consecutivi smette di bloccare, ma continua a
+  // controllare quando i file cambiano: un verde azzera il conteggio.
+  const gaveUp = attempts > MAX_ATTEMPTS;
+  writeFileSync(path, JSON.stringify({ fingerprint: print, ok: false, attempts, gaveUp, summary }));
+  if (gaveUp) {
+    return state.gaveUp ? 0 : notice(`workspace-check: ${MAX_ATTEMPTS} esiti rossi consecutivi in questa sessione, smetto di bloccare finché non torna verde. Riesegui \`node bin/workspace-check.mjs\` prima del merge: la CI PR sanity resta il controllo vincolante.\n\n${summary}`);
+  }
   return block([
     `workspace-check: ${result.failures.length} controlli falliti sui file cambiati in ${root} (tentativo ${attempts} di ${MAX_ATTEMPTS}).`,
     summary,

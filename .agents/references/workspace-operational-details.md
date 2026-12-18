@@ -1303,11 +1303,16 @@ deny rule. Le deny rule valgono in ogni modalità, anche `bypassPermissions` e
 | Gruppo | Perché |
 |---|---|
 | `Read` di `~/.ssh/**`, `~/.aws/credentials`, `~/.config/gh/hosts.yml`, `~/.codex/auth.json`, la chiave del service account, i file con `token` sotto `~/.config/frontaliere/`, i file di credenziali di `gcloud` (anche in `gcloud-residential`), `.env` e `.env.*` | una chiave finita nel transcript non si può ritirare; il repo root è pubblico |
-| `gh auth token`, `security find-*-password` con `-w`/`-g`, `security dump-keychain`, `firebase remoteconfig:get` | stampano token o l'intero template di Remote Config, che contiene i secret |
+| `gh auth token`, `gh auth status --show-token`/`-t`, `security find-*-password` con `-w`/`-g`, `security dump-keychain`, `firebase remoteconfig:get` | stampano token o l'intero template di Remote Config, che contiene i secret |
 | `git reset --hard`, `git checkout -- …`, `git checkout .`, `git restore`, `git clean`, `git stash clear`, `git worktree remove --force`/`-f` | buttano lavoro non committato, anche di altri agenti che condividono checkout o pila di stash |
-| `git push --force`/`-f` (anche con `-C`) | riscrive storia già pubblicata; `--force-with-lease` resta permesso |
+| `git push --force`/`-f`/`+refspec` | riscrive storia già pubblicata; `--force-with-lease` resta permesso |
 | `gh pr merge … --admin` | aggira le protezioni del branch; i merge passano da `--auto` o dal ciclo di review |
 | `npm publish`, cancellazioni Firestore/Realtime Database, `gcloud storage rm`, `gsutil rm`/`rb`, `gcloud projects delete`, `rclone purge`/`delete`, cancellazioni R2 via `wrangler` | pubblicazioni e cancellazioni di dati di produzione non sono reversibili |
+
+Le regole git sono ancorate al sottocomando, in due forme: `git <sotto> …` e
+`git -C * <sotto> …`. Un `git *clean *` bloccherebbe anche
+`git commit -m "chore: clean up …"`. Resta un caso raro: con `-C` un messaggio
+di commit che contiene « restore » viene bloccato (usa `-F <file>`).
 
 Limiti, dalla documentazione: le regole Bash guardano solo il testo del comando
 (un `sh -c '…'` o uno script che fa la stessa cosa non viene visto); le regole
@@ -1326,8 +1331,12 @@ Prova eseguita il 2026-12-18 in una sessione `claude -p --model haiku
 --output-format json` nel worktree, con un repo usa e getta per i comandi git:
 `permission_denials` conteneva tutti i comandi della tabella provati, e
 `git status`, `git push --force-with-lease`, `git worktree remove …/abc-fix` e
-`echo gsutil ls gs://…/perm x` sono passati. Per ripeterla vedi la skill
-`verify`.
+`echo gsutil ls gs://…/perm x` sono passati. Dopo la review la stessa prova,
+con le regole ancorate, ha bloccato `clean` (con `-C` e dopo `cd`),
+`reset --hard`, `restore`, `push origin +main` e
+`gh auth status --show-token`. Ha lasciato passare un commit con messaggio
+«chore: clean up and restore helper». Costo totale delle due prove 0,03 $. Per
+ripeterla vedi la skill `verify`.
 
 ### Controllo di fine turno: `bin/workspace-check.mjs`
 
@@ -1343,9 +1352,13 @@ Prova eseguita il 2026-12-18 in una sessione `claude -p --model haiku
   root: non nel checkout condiviso, che contiene file di altri, e non nei repo
   figli. Salta se i file non sono cambiati dall'ultimo esito verde, non esegue
   i test di `SLOW_TESTS` (oltre un minuto ciascuno in locale), ha un budget di
-  120 s oltre il quale i test restano alla CI, e dopo tre esiti rossi
-  consecutivi nella stessa sessione smette di bloccare con un avviso. Un
-  blocco esce con codice 2 e l'elenco dei controlli falliti.
+  120 s oltre il quale i test restano alla CI. Dopo tre esiti rossi consecutivi
+  nella stessa sessione smette di bloccare con un avviso, ma continua a
+  controllare quando i file cambiano: un verde azzera il conteggio. Un blocco
+  esce con codice 2 e l'elenco dei controlli falliti.
+- In CI (e con `--all`) uno strumento assente (`shellcheck`, `python3`) è un
+  fallimento; in locale è una nota. Un processo ucciso da un segnale è sempre un
+  fallimento: solo il timeout chiesto dal budget diventa «resta alla CI».
 - Variabili: `WORKSPACE_CHECK_STOP_HOOK=0` lo spegne,
   `WORKSPACE_CHECK_BUDGET_S` cambia il budget, `WORKSPACE_CHECK_BASE` la base
   (default `origin/main`).
@@ -1355,7 +1368,10 @@ Prova eseguita il 2026-12-18 in una sessione `claude -p --model haiku
   `residential-fetch` 65 s; tutti gli altri sotto 30 s. In parallelo la suite
   intera impiega circa 8 minuti in locale. Nella stessa misura
   `bin/agent-resource-guard.test.mjs` aveva tre test rossi sui lease, con
-  guardia e test identici a `origin/main`.
+  guardia e test identici a `origin/main`; restano rossi anche con un ambiente
+  ripulito (`env -i`), quindi dipendono dallo stato della macchina e non dalle
+  variabili della sessione. Lo Stop hook li esegue solo quando cambia un file
+  che quel test nomina.
 
 ## Repository: identità del corpus e clone
 

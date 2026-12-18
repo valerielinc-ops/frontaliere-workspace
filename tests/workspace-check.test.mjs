@@ -171,6 +171,41 @@ test('lo Stop hook lascia fermare quando i controlli tornano verdi e non li ripe
   }
 });
 
+test('dopo la resa un verde azzera il conteggio e il rosso successivo blocca di nuovo', () => {
+  const r = repo();
+  const state = mkdtempSync(join(tmpdir(), 'workspace-check-state-'));
+  const env = { WORKSPACE_CHECK_STATE_DIR: state, WORKSPACE_CHECK_BASE: r.base };
+  const input = JSON.stringify({ session_id: 'sessione-resa', cwd: r.worktree });
+  try {
+    writeFileSync(join(r.worktree, 'rotto.json'), '{');
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) assert.equal(stopHook(input, env, silentIo()), 2);
+    assert.equal(stopHook(input, env, silentIo()), 0, 'resa dopo MAX_ATTEMPTS');
+    writeFileSync(join(r.worktree, 'rotto.json'), '{"ok": true}\n');
+    assert.equal(stopHook(input, env, silentIo()), 0, 'verde');
+    writeFileSync(join(r.worktree, 'altro.json'), '[');
+    const io = silentIo();
+    assert.equal(stopHook(input, env, io), 2, 'il conteggio riparte da capo');
+    assert.match(io.stderr, /tentativo 1 di/);
+  } finally {
+    r.cleanup();
+    rmSync(state, { recursive: true, force: true });
+  }
+});
+
+test('un runner di test ucciso da un segnale e\' un fallimento, anche senza budget', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'workspace-check-signal-'));
+  try {
+    // SIGKILL perche' il runner di node --test intercetta SIGTERM ed esce con 1.
+    writeFileSync(join(dir, 'kill.test.mjs'), "process.kill(process.ppid, 'SIGKILL');\n");
+    const result = runChecks(dir, { files: [], tests: ['kill.test.mjs'] });
+    assert.equal(result.failures.length, 1);
+    assert.match(result.failures[0].output, /segnale SIGKILL/);
+    assert.deepEqual(result.notes, []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('WORKSPACE_CHECK_STOP_HOOK=0 spegne lo Stop hook', () => {
   const r = repo();
   try {
