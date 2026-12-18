@@ -1284,3 +1284,442 @@ invocata su richiesta invece di restare sempre in contesto.
 
 Backup giornaliero (`bin/corpus-account-backup`) e ricreazione su un owner nuovo
 (`bin/corpus-account-bootstrap`): runbook in `.agents/references/corpus-account-recreation.md`.
+
+## Deny rule e controllo di fine turno (2026-12-18)
+
+Introdotti applicando «Rethinking Claude Code best practices» (claude.dev,
+16-12-2026): una regola che non deve mai essere violata non resta solo una frase
+in `CLAUDE.md`, che il modello interpreta, ma diventa una deny rule, un hook o un
+check in CI.
+
+### Deny rule in `.claude/settings.json`
+
+Criterio: se l'agente sbaglia una volta, si può tornare indietro? Se no, è una
+deny rule. Le deny rule valgono in ogni modalità, anche `bypassPermissions` e
+`claude -p`, e un livello di settings non può annullare il deny di un altro
+(documentazione ufficiale `permissions` e `permission-modes`, verificata il
+2026-12-18 con Claude Code 2.1.352).
+
+| Gruppo | Perché |
+|---|---|
+| `Read` di `~/.ssh/**`, `~/.aws/credentials`, `~/.config/gh/hosts.yml`, `~/.codex/auth.json`, la chiave del service account, i file con `token` sotto `~/.config/frontaliere/`, i file di credenziali di `gcloud` (anche in `gcloud-residential`), `.env` e `.env.*` | una chiave finita nel transcript non si può ritirare; il repo root è pubblico |
+| `gh auth token`, `security find-*-password` con `-w`/`-g`, `security dump-keychain`, `firebase remoteconfig:get` | stampano token o l'intero template di Remote Config, che contiene i secret |
+| `git reset --hard`, `git checkout -- …`, `git checkout .`, `git restore`, `git clean`, `git stash clear`, `git worktree remove --force`/`-f` | buttano lavoro non committato, anche di altri agenti che condividono checkout o pila di stash |
+| `git push --force`/`-f` (anche con `-C`) | riscrive storia già pubblicata; `--force-with-lease` resta permesso |
+| `gh pr merge … --admin` | aggira le protezioni del branch; i merge passano da `--auto` o dal ciclo di review |
+| `npm publish`, cancellazioni Firestore/Realtime Database, `gcloud storage rm`, `gsutil rm`/`rb`, `gcloud projects delete`, `rclone purge`/`delete`, cancellazioni R2 via `wrangler` | pubblicazioni e cancellazioni di dati di produzione non sono reversibili |
+
+Limiti, dalla documentazione: le regole Bash guardano solo il testo del comando
+(un `sh -c '…'` o uno script che fa la stessa cosa non viene visto); le regole
+`Read` coprono `cat`, `head`, `sed` solo quando il file è nominato. Sono una
+cintura contro gli errori, non un confine di sicurezza. Per togliere un file
+dall'indice senza `git restore --staged` usa `git reset -q -- <path>`. Se un
+comando bloccato serve davvero, lo esegue il proprietario (in Claude Code, con il
+prefisso `!`).
+
+`permissions.defaultMode` nel settings di progetto non ha effetto dalla
+versione 2.1.257: la modalità (bypass o auto) e il blocco `autoMode` si leggono
+solo da `~/.claude/settings.json`. La riga `bypassPermissions` del settings di
+progetto resta per i client più vecchi.
+
+Prova eseguita il 2026-12-18 in una sessione `claude -p --model haiku
+--output-format json` nel worktree, con un repo usa e getta per i comandi git:
+`permission_denials` conteneva tutti i comandi della tabella provati, e
+`git status`, `git push --force-with-lease`, `git worktree remove …/abc-fix` e
+`echo gsutil ls gs://…/perm x` sono passati. Per ripeterla vedi la skill
+`verify`.
+
+### Controllo di fine turno: `bin/workspace-check.mjs`
+
+- Unica fonte dei controlli della root: la CI `PR sanity` esegue
+  `node bin/workspace-check.mjs --all --base <sha> --head <sha>`, in locale
+  `node bin/workspace-check.mjs` fa lo stesso sui file cambiati rispetto a
+  `origin/main`. Controlli statici sui file cambiati: plist validi,
+  `shellcheck --severity=error` sugli script con shebang di shell, JSON
+  validi, `node --check` su `.mjs`/`.cjs`/`.js` (le fixture sono escluse).
+- In locale esegue solo i test della suite che nominano un file cambiato; per
+  aggiungere un test alla CI aggiungilo a `SUITE` nello script.
+- Come Stop hook (Claude e Codex) gira solo in un linked worktree del repo
+  root: non nel checkout condiviso, che contiene file di altri, e non nei repo
+  figli. Salta se i file non sono cambiati dall'ultimo esito verde, non esegue
+  i test di `SLOW_TESTS` (oltre un minuto ciascuno in locale), ha un budget di
+  120 s oltre il quale i test restano alla CI, e dopo tre esiti rossi
+  consecutivi nella stessa sessione smette di bloccare con un avviso. Un
+  blocco esce con codice 2 e l'elenco dei controlli falliti.
+- Variabili: `WORKSPACE_CHECK_STOP_HOOK=0` lo spegne,
+  `WORKSPACE_CHECK_BUDGET_S` cambia il budget, `WORKSPACE_CHECK_BASE` la base
+  (default `origin/main`).
+- Durate misurate il 2026-12-18 sul laptop, un file alla volta:
+  `corpus-account-bootstrap` 403 s, `corpus-account-backup` 133 s,
+  `install-git-maintenance-wrapper` 128 s, `git-partial-compact` 128 s,
+  `residential-fetch` 65 s; tutti gli altri sotto 30 s. In parallelo la suite
+  intera impiega circa 8 minuti in locale. Nella stessa misura
+  `bin/agent-resource-guard.test.mjs` aveva tre test rossi sui lease, con
+  guardia e test identici a `origin/main`.
+
+## Repository: identità del corpus e clone
+
+Testo spostato da `CLAUDE.md` il 2026-12-18 senza modifiche, quando `CLAUDE.md`
+è stato ridotto alle regole che non si ricavano dal codice.
+
+Il corpus sta sull'account `consolatoliechtenstein-art` (l'account
+`nanakokyobashi-rgb` e' sospeso dal 2026-11-29 e dismesso: il nome compare solo
+in riferimenti storici). L'identita' del corpus vive in un solo punto,
+`config/corpus-identity.json` (stesso schema di
+`frontaliere-si-o-no/scripts/lib/corpus-identity.json`), letta dagli strumenti
+della root tramite `bin/corpus-identity.mjs`: se l'account cambia si modifica
+quel file, non gli strumenti. Gli shard uri/vaud/vallese restano su
+`valerielinc-ops`.
+
+`frontaliere-operator/` usa linked worktree e documenta nel repository privato
+il proprio percorso di review e squash merge.
+
+Il clone del sito sul laptop principale e' completo, non shallow; sul Mac host
+agenti (MacBook Pro 2017) e' parziale `blob:none`, con prefetch orario spento
+(vedi `Host agenti remoto` nel riferimento). Non applicare le vecchie ricette
+`--no-thin --force` o altri workaround da clone shallow senza prima verificare
+`git rev-parse --is-shallow-repository` e `git config remote.origin.partialclonefilter`.
+
+## Credenziali: loader, PAT del corpus e cache del coordinatore
+
+Testo spostato da `CLAUDE.md` il 2026-12-18 senza modifiche, quando `CLAUDE.md`
+è stato ridotto alle regole che non si ricavano dal codice.
+
+- Quando servono le variabili, dalla root usa `source bin/rc-env.sh`. Il loader
+  Remote Config -> env e'
+  `frontaliere-articles/generator/scripts/load-rc-env.mjs`: un nuovo parametro
+  deve essere aggiunto alla sua mappa `RC_TO_ENV`.
+- Una variabile gia' presente non viene sovrascritta dal loader; `bin/rc-env.sh`
+  aggiunge il controllo di successo che il loader, deliberatamente fail-open,
+  non esegue.
+- `bin/rc-env.sh` controlla prima che il loader e i moduli che importa siano
+  sul disco: nel checkout sparse del corpus aggiunge da solo quelli tracciati
+  che mancano (`git sparse-checkout add`, nessun contenuto cambia) e nomina
+  quelli che non riesce a riportare. Ogni suo fallimento esce con una riga `✖`
+  che dice la causa; `bin/gh-consolato` e il launcher del coordinator riportano
+  quelle righe.
+- Il PAT dell'owner del corpus (`consolatoliechtenstein-art`) vive nel namespace
+  `firebase-server` di Remote Config, chiave `GITHUB_PAT_CONSOLATOLIECHTENSTEIN_ART`
+  (senza scadenza; namespace e chiave sono in `config/corpus-identity.json`). Lo
+  legge solo il coordinatore launchd di quell'identita'
+  (`bin/github-coordinator-server-auth.mjs`) e lo tiene in memoria: non passa
+  dal template client, dal portachiavi della cache ne' da file. Il PAT
+  `GITHUB_PAT_NANAKO` e' morto (403 suspended) e non va piu' usato.
+- Il launcher del coordinator conserva token e webhook secret caricati da Remote
+  Config nel portachiavi di macOS (servizio
+  `ch.frontaliere.github-coordinator.rc-cache`): per 24 ore un riavvio non
+  richiede rete ne' Remote Config, e se Remote Config non risponde usa anche
+  una voce piu' vecchia. Dopo una rotazione del token forza il refresh con
+  `FRONTALIERE_GH_RC_REFRESH=1` (o `--refresh-remote-config`); un valore gia'
+  presente nell'ambiente vince sempre e non viene salvato;
+  `FRONTALIERE_GH_RC_CACHE=0` spegne la cache.
+
+## Deleghe Codex: profili e attese
+
+Testo spostato da `CLAUDE.md` il 2026-12-18 senza modifiche, quando `CLAUDE.md`
+è stato ridotto alle regole che non si ricavano dal codice.
+
+- Quando la delega è prevista, scegli il ruolo in base al compito. I profili
+  Codex di progetto in `.codex/agents/` fissano modello ed effort al momento
+  della delega, sul Mac locale o sull'host remoto che esegue il thread:
+  - `bl-scout` e `bl-verifier`: GPT-6 Luna low per inventario e rimisura.
+  - `bl-fixer-lite`: GPT-6.1 Terra low per fix meccaniche circoscritte.
+  - `bl-planner`: GPT-6.2 Sol low per diagnosi circoscritta e scheda.
+  - `bl-fixer`: GPT-6.2 Sol medium per implementazione complessa.
+  Usa il ruolo specifico invece di un worker generico per questi compiti.
+  Se la diagnosi rimane inconcludente dopo una verifica concreta, riporta
+  evidenza e dubbio al padre, che decide se serve un profilo superiore.
+  Per il coordinamento puro tieni basso il reasoning. Conserva le review
+  specialistiche richieste. Il criterio è capacità rispetto al costo per
+  task, con verifica locale del consumo per issue risolta.
+- Attendi il risultato del subagente con `wait_agent` e un timeout fino a
+  60 secondi quando non c'è altro lavoro indipendente. Dopo un timeout puoi
+  attendere di nuovo sullo stesso figlio. Usa `list_agents` per riconciliare
+  lo stato quando manca un aggiornamento atteso. Usa `followup_task` per
+  lavoro nuovo e circoscritto. Per PR, CI e deploy applica la subscription del
+  coordinatore qui sotto, con un solo listener per attesa.
+
+## Coordinatore GitHub locale
+
+Testo spostato da `CLAUDE.md` il 2026-12-18 senza modifiche, quando `CLAUDE.md`
+è stato ridotto alle regole che non si ricavano dal codice.
+
+- Le chiamate GitHub degli agenti passano dal coordinatore condiviso in
+  `bin/github-coordinator.mjs`; lo shim comune e' `~/.local/bin/gh`.
+- Gli agenti non devono usare canali GitHub esterni al coordinatore: niente REST
+  o GraphQL diretto (`fetch`, SDK, `curl`, `wget`), pagine UI/browser GitHub,
+  Actions dispatch dalla UI o polling HTML, nemmeno come workaround per timeout
+  o rate limit. Il REST interno al coordinatore e' consentito: l'agent deve
+  invocare solo `gh ...` tramite lo shim oppure `bin/gh-frontaliere ...`.
+- Per Actions non auto-rilanciate usa `gh workflow run`, `gh run list` e
+  `gh run view` attraverso il coordinatore; `deploy.yml` e
+  `deploy-publish.yml` sono esclusi dalla regola e seguono la guardia dedicata
+  più sotto. Non trasferire dispatch o polling nel browser e non usare
+  `gh pr checks --watch` o `gh run watch`. Se una richiesta va in timeout o
+  quota, controlla
+  `bin/gh-frontaliere status`, lascia applicare backoff/coda e ritenta tramite
+  lo stesso processo; non cambiare canale.
+- Per attendere lo stato di una PR, workflow o deploy usa le subscription
+  event-driven: `bin/gh-frontaliere events subscribe ...` seguito da
+  `bin/gh-frontaliere events listen <subscription-id>` gestito dal supervisor
+  dell'agent. Non eseguire loop di `gh run view`, `gh pr view` o `gh pr checks`.
+  Esempio: `bin/gh-frontaliere events subscribe --repo owner/repo --resource pull_request --number 42 --wait-for merged,failed --agent-id <id>`.
+  Il listener riceve l'evento normalizzato e invia l'ack; la subscription e gli
+  eventi pendenti sopravvivono al riavvio del daemon. La risposta di `subscribe`
+  espone `expiresAt`, `remainingMs`, `waitState`, `estimatedWaitMs` e il livello
+  di confidenza storico: l'ETA è informativa, la scadenza è il vero limite
+  operativo. `nextAction` indica l'unica azione ammessa per il supervisor.
+- Il supervisor deve trattare una subscription attiva come `waiting-external`,
+  non come goal bloccato: dopo `subscribe` avvia un solo `events listen`, svolge
+  altro lavoro e attende il callback. Non ripetere `gh pr view`, `gh run view`,
+  `gh pr checks` o `events status` per fare polling. Alla scadenza il listener
+  riceve `event_subscription_expired` e il goal va marcato `timed-out` con la
+  prossima azione esplicita; una sola riconciliazione è ammessa solo se il
+  coordinatore segnala un webhook mancante.
+- I workflow `deploy.yml` e `deploy-publish.yml` del sito sono auto-rilanciati
+  dal loro ciclo: il coordinatore rifiuta agli agenti sia `gh workflow run`
+  sia il POST REST equivalente, per evitare una seconda run nella coda. Per una
+  recovery manuale del proprietario, dopo avere verificato repo, ref e motivo,
+  è ammesso soltanto l'override esplicito
+  `FRONTALIERE_OWNER_DEPLOY_DISPATCH=I_UNDERSTAND_DEPLOY_DISPATCH gh workflow run ...`;
+  il valore non va mai aggiunto a uno script agentico o a un workflow.
+- Il coordinatore (e l'hook `bin/github-api-policy.mjs`) rifiuta
+  `gh pr update-branch`, `gh api -X PUT repos/<o>/<r>/pulls/<n>/update-branch`
+  e la mutation GraphQL `updatePullRequestBranch` su sito e corpus: producono un
+  merge web-flow che cambia la HEAD, cancella le run e invalida le review
+  (`frontaliere-si-o-no/AGENTS.md:71`, niente merge di main per profilassi). Con
+  un conflitto reale usa `git merge-tree` e un merge locale. Override solo del
+  proprietario: `FRONTALIERE_OWNER_UPDATE_BRANCH=I_UNDERSTAND_UPDATE_BRANCH`;
+  non va aggiunto a script agentici o workflow.
+- Usa `bin/gh-frontaliere events summary` o `events status` (compatto di
+  default; `--full` solo per diagnosi) per un controllo sintetico di pending,
+  listener orfani, duplicati ed ETA. Anche `bin/gh-frontaliere status` è
+  compatto di default: evita `--full` nei cicli dell'agent. Se
+  `sharedObserverRecommended` è
+  `true`, non creare un altro osservatore per lo stesso target: il supervisor
+  deve riutilizzare/accorpare l'osservazione già presente. Una subscription
+  identica viene rifiutata con `event_duplicate_subscription` e restituisce
+  `existingSubscriptionId`; `--allow-duplicate` è riservato a un osservatore
+  realmente indipendente e va motivato nel contesto dell'agent. Due attese sullo
+  stesso target ma con `waitFor` diversi restano interessi distinti e non vanno
+  accorpate.
+- Per ripulire residui usa prima `bin/gh-frontaliere events gc` in dry-run. Solo
+  `events gc --apply` rimuove duplicati vecchi senza listener e senza eventi
+  pending; gli orfani unici restano protetti, salvo l'opzione esplicita
+  `--include-unique`.
+- Il daemon archivia da solo le subscription senza listener (10 minuti dopo
+  l'avvio): scadute con pending subito, con pending da oltre 1 ora, in attesa
+  da oltre 6 ore se riconciliabili. L'archivio è senza perdita: `events listen`
+  sullo stesso id la ripristina con i suoi pending (e la riconcilia se non ne
+  ha); `events show` risponde `nextAction: listen_to_revive`. Un `subscribe`
+  non si aggancia più a un observer condiviso con eventi pending e nessun
+  listener: ne crea uno nuovo e lo riconcilia.
+- Ogni subscription `pull_request` su un numero riceve anche `conflict`,
+  qualunque sia `--wait-for`. Quando la base avanza (PR mergiata o run avviata
+  da un push) il daemon rilegge le PR seguite con listener sulla stessa base
+  (ritentando se `mergeable` è ancora `null`) ed emette `conflict` una volta
+  per head: un conflitto arriva senza che nessuno debba fare polling.
+- L'ingress GitHub si avvia con `bin/github-webhook` e deve stare dietro TLS e
+  un tunnel/reverse proxy pubblico; il coordinatore verifica sempre
+  `X-Hub-Signature-256` con `FRONTALIERE_GH_WEBHOOK_SECRET`. Gli eventi webhook
+  sono deduplicati per `X-GitHub-Delivery` e consegnati at-least-once.
+- La configurazione pubblica attuale usa Cloudflare Tunnel sotto
+  `frontaliereticino.ch`: `https://gh-default.frontaliereticino.ch/github/webhook`
+  inoltra alla porta locale `18787`. Il receiver e' un launch agent macOS
+  persistente (`ch.frontaliere.github-webhook-default`); non mettere il token
+  del tunnel o il secret webhook nei repository. Il webhook del corpus
+  `consolatoliechtenstein-art/frontaliere-articles` punta allo stesso URL e agli
+  stessi eventi del sito; le sue route sono in `config/github-event-routing.json`
+  (identita' `default`). Il receiver `gh-nanako` (porta `18788`) e' dismesso.
+- GitHub consegna ogni webhook a un solo URL, quindi ogni Mac con un
+  coordinatore ha un proprio webhook. Il Mac host agenti aveva un suo tunnel
+  (`com.cloudflare.cloudflared`) con `https://gh-default-agenti.frontaliereticino.ch/github/webhook`
+  registrato come webhook separato con lo stesso secret (dal 2026-10-05): dal
+  2026-12-05 quel nome non si risolve piu' in DNS, nessun repo ha piu' quel
+  webhook e l'host non risponde via SSH; finche' non si ricrea tunnel e webhook
+  le attese li' passano solo dalla riconciliazione periodica. In alternativa a un tunnel il receiver puo' inoltrare le
+  consegne a un altro Mac via Tailscale con `--relay
+  http://<IP Tailscale>:<porta>/github/webhook`, mentre il ricevente ascolta
+  anche su quell'IP con `--extra-host`; il coordinatore deduplica per
+  delivery. Se `webhookEvents` resta 0, le attese passano solo dalla
+  riconciliazione periodica.
+- Se un webhook manca, solo il coordinatore può eseguire una riconciliazione
+  una-shot con `bin/gh-frontaliere events reconcile <subscription-id>`; non è un
+  permesso per l'agent di riprendere il polling.
+- `gh auth git-credential get|store|erase` (il credential helper di git) va
+  diretto al `gh` reale, senza passare dal socket: nessun token nel protocollo
+  del coordinatore e `git push` funziona nei worktree senza ripieghi.
+- `gh` resta il comando compatibile da usare normalmente: la coda, le corsie
+  di concorrenza (16 letture API, 6 processi `gh`, 2 trasferimenti lunghi,
+  mutation serializzate a 1 s; tetto globale 16 ridotto automaticamente con
+  poco margine di rate limit), lo scheduling equo fra agenti, la
+  deduplicazione delle letture, la cache breve invalidata per repo e il
+  backoff sono applicati prima del binario reale. Non invocare direttamente
+  `/opt/homebrew/bin/gh` o `curl https://api.github.com`. `status` espone
+  corsie, attese in coda e budget dei limiti secondari; `status --full` anche
+  i tipi di comando più frequenti.
+- Il metodo di `gh api` segue la regola del `gh` reale, in locale come in CI:
+  senza `-X` e' GET, ma diventa POST appena ci sono parametri
+  (`-f`/`-F`/`--field`/`--raw-field`). Una lettura con parametri (filtri,
+  `search/issues -f q=...`, paginazione) vuole `-X GET` esplicito.
+- `gh pr checks --watch` e `gh run watch` sono vietati: un solo osservatore
+  condiviso deve seguire una PR o una run. Controlla il daemon con
+  `bin/gh-frontaliere status` (oppure
+  `--compact` esplicito).
+- I coordinatori `default` e `consolatoliechtenstein-art` sono servizi launchd
+  persistenti con label `ch.frontaliere.github-coordinator-default` e
+  `ch.frontaliere.github-coordinator-consolatoliechtenstein-art` (solo il primo
+  ha un receiver webhook; il secondo autentica con il PAT del namespace server e
+  non riceve eventi). L'identita' `nanako` e' dismessa (plist in
+  `~/Library/LaunchAgents/disabled-20261205/`). Il launcher carica Remote Config
+  anche quando un client deve avviare il daemon automaticamente. launchd non
+  esegue `bin/` della root ma una release congelata
+  (`~/.local/share/frontaliere/github-coordinator/current`): modificare `bin/`
+  non riavvia più coordinator e receiver. Dopo il merge di una modifica agli
+  script esegui `bin/github-coordinator-release deploy` (release di
+  `origin/main`, symlink atomico, riavvio uno alla volta con verifica di owner
+  e ping); `status` mostra release e PID. Dove e' installato
+  `bin/workspace-autoupdate install` (Mac host agenti) lo fa un launch agent
+  ogni 15 minuti, insieme al fast-forward del checkout root; il log e' in
+  `~/Library/Logs/frontaliere/workspace-autoupdate.log`. Non avviare copie del coordinator
+  fuori da launchd: il processo supervisionato resta in standby finché l'owner
+  estraneo non esce.
+- Per una diagnosi sintetica senza auto-avvio usa
+  `bin/gh-frontaliere health --alert-only` (oppure
+  `bin/github-coordinator-health`). Deve risultare un solo processo per
+  identità, socket raggiungibile, protocollo aggiornato e secret configurato;
+  duplicati/orfani sono warning separati. Il controllo è locale e non chiama
+  GitHub.
+- Le cancellazioni di run Actions (`gh run cancel` oppure il POST al relativo
+  endpoint, `cancel` e `force-cancel`, anche il POST implicito di `gh api` con
+  `-f`/`-F`/`--input` senza `-X`) richiedono sempre due passaggi: la prima richiesta viene bloccata e
+  produce un `request_id`; l'agent deve fermarsi e chiedere al proprietario una
+  seconda conferma, senza invocare autonomamente il comando di conferma. Dopo
+  aver verificato target e comando, il proprietario esegue da un terminale
+  interattivo `bin/gh-frontaliere confirm-cancel <request-id>` e digita la frase
+  esatta mostrata. Le richieste pendenti scadono dopo 5 minuti e non passano da
+  REST o UI GitHub. Il token GitHub non distingue agent e proprietario: il
+  terminale interattivo e la verifica esplicita sono quindi il confine operativo
+  della seconda approvazione.
+- Daily-brief bloccata dal proprietario dal 25/10/2026: non riattivare
+  `send-daily-brief.yml`, non cambiare `ENABLE_DAILY_BRIEF` né il file di blocco
+  senza istruzione esplicita del proprietario nella conversazione.
+- In caso estremo il daemon puo' usare una corsia anonima separata, solo per
+  letture REST pubbliche e solo dopo `x-ratelimit-remaining: 0` autenticato.
+  Ha un budget locale conservativo di 45 richieste/ora; non vale per GraphQL,
+  search, mutation o percorsi privati.
+- I hook vengono caricati all'avvio della sessione: dopo questa modifica le
+  sessioni Codex/Claude gia' aperte vanno riavviate. Verifica con `command -v
+  gh` e `bin/gh-frontaliere status`.
+- I token restano nel keychain/ambiente e non entrano nel protocollo del socket,
+  nei log o negli artifact. `bin/gh-consolato` seleziona la coda separata
+  dell'identita' dell'owner del corpus (quota condivisa con la CI del corpus:
+  letture, PR e commenti con `gh` normale); non usarla per distribuire il carico.
+
+## Comandi e worktree: guardia risorse, sparse e verifica delle patch
+
+Testo spostato da `CLAUDE.md` il 2026-12-18 senza modifiche, quando `CLAUDE.md`
+è stato ridotto alle regole che non si ricavano dal codice.
+
+Il supervisor e il futuro dispatcher usano il resource guard per i lanci
+LLM non interattivi gestiti dal workspace. Per esempio, da un worktree:
+
+```bash
+node ~/Projects/frontaliere/bin/agent-resource-guard.mjs --run-llm -- codex exec 'Prompt di esempio'
+node ~/Projects/frontaliere/bin/agent-resource-guard.mjs --run-llm -- claude -p 'Prompt di esempio'
+```
+
+I lanci gestiti condividono due slot tra root e worktree. L'opzione
+`--reserve`, prima di `--`, consente al massimo una sessione gestita di
+riserva, che occupa uno dei due slot. Il daemon Claude gestisce separatamente
+il proprio pool. `claude --bg` è asincrono e va avviato fuori da questo runner.
+Il runner richiede `python3` su macOS o Linux. Restituisce 75 quando il lease
+è occupato, 2 per sintassi CLI errata e 1 per errori del runner. Dopo l'avvio
+propaga il codice del programma, o 128 più il numero del segnale se termina
+per segnale.
+Per ridurre i pack del clone parziale del sito usa `bin/git-partial-compact`; misure, conversione del clone completo e limiti sono nel reference operativo.
+
+Corpus/API:
+
+```bash
+cd frontaliere-articles
+npx -y tsx@4 scripts/build-api.mjs
+```
+
+Usa `tsx`, non `node`: i sorgenti hanno specificatori ESM relativi senza
+estensione. Per il sito usa gli script di
+`frontaliere-si-o-no/package.json` (`test`, `build:fast`, ecc.).
+
+Il sito e' grande: non crearne un secondo clone e non materializzare `public/`
+e `data/` in ogni worktree. Crea worktree sparse con:
+
+```bash
+frontaliere-si-o-no/scripts/dev/fast-worktree.sh <nome> [--add <path>]
+```
+
+L'helper è indipendente dal provider: dopo averlo eseguito, apri Codex,
+Claude, Gemini, Grok, Copilot o Antigravity nel percorso stampato. Per il
+corpus usa il suo helper sparse `frontaliere-articles/scripts/dev/fast-worktree.sh`.
+
+I worktree condividono il `node_modules` principale: non eseguire `npm install`
+al loro interno. L'assenza di `public/` o `data/` in un worktree sparse non
+prova che il file non esista nel repository; usa `git show`, `git ls-tree` o
+materializza soltanto il path necessario con `git sparse-checkout add <path>`.
+Non disattivare lo sparse sul sito: `git sparse-checkout disable`,
+`git config [--worktree] core.sparseCheckout false` e
+`git -c core.sparseCheckout=false ...` su `frontaliere-si-o-no` o su un suo
+worktree sono bloccati da `bin/agent-resource-guard.mjs` (materializzano circa
+5,5 GiB di `public/` e `data/`; il 2026-11-15 quattro worktree cosi' hanno
+riempito il disco). Il corpus non è toccato dal blocco.
+
+Per verificare una patch contro un base senza toccare checkout, indice o file
+stranieri usa l'indice privato di `bin/verify-patch-index.mjs`:
+
+```bash
+node bin/verify-patch-index.mjs \
+  --repo /percorso/al/repo \
+  --base origin/main \
+  --patch /tmp/modifica.patch \
+  --expected /tmp/hashes.json
+```
+
+`hashes.json` è un oggetto semplice `{"path/relativo":"<SHA-256 esadecimale>"}`;
+può includere anche path invariati. L'output JSON contiene `actualBase`, il
+`tree` risultante dall'indice temporaneo, `changedPaths` con stato e modalità,
+gli SHA-256 in `hashes` (`null` per i delete) e gli scostamenti in
+`expectedMismatch`. Il comando risolve il commit, esegue
+`git read-tree`, `git apply --cached --check` e `git apply --cached`, poi legge
+`git show :path` in streaming: non fa checkout e non materializza `public/` o
+`data/`.
+
+Per questo roundtrip di verifica è vietato usare `git archive` dell'intero
+repository o ricostruire un clone: oltre a essere inutile, può consumare
+spazio con repository grandi. Il divieto è circoscritto alla verifica delle
+patch e non cambia le procedure di build esistenti che usano legittimamente
+archivi completi.
+
+## Hook della root: guardia GitHub, dispatcher e unclog
+
+Testo spostato da `CLAUDE.md` il 2026-12-18 senza modifiche, quando `CLAUDE.md`
+è stato ridotto alle regole che non si ricavano dal codice.
+
+Gli hook devono restare attivi dalla root in `.claude/settings.json` e in
+`.codex/hooks.json`; puntano agli script del sito per gate PR, pulizia worktree (sito, poi corpus),
+registrazione e attesa delle PR. Un blocco del gate e' feedback da correggere,
+non un errore da aggirare.
+
+La guardia GitHub risale dalla directory corrente alla root: si applica anche
+dai checkout figli e dai worktree. Fuori dal workspace, se non trova lo script,
+resta fail-open per non bloccare sessioni legittime.
+
+Gli hook Bash Pre/PostToolUse non sono piu' elencati nelle due configurazioni:
+entrambe chiamano `bin/hook-dispatch.mjs`, che li esegue in worker thread di un
+solo processo node. Per aggiungere, togliere o spostare un hook Bash modifica il
+suo `MANIFEST` e i test di parita' in `tests/hook-dispatch.test.mjs`; per gli
+altri eventi aggiorna entrambe le configurazioni della root. Per il contratto
+completo leggi la sezione `Hook: sollevati nella root` del riferimento.
+
+Per vedere cosa occupa la context window usa `unclog` (installato con `uv tool
+install unclog`): elenca agenti, skill, comandi e server MCP col loro costo in
+token e segnala gli MCP non invocati da 30 giorni. E' di sola lettura e non
+fa rete; la rimozione e' un passo interattivo separato.
