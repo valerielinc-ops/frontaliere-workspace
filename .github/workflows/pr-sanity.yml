@@ -20,49 +20,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check changed shell scripts and plists
-        shell: bash --noprofile --norc -eo pipefail {0}
+      - name: Workspace checks (static checks on changed files and test suite)
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          changed_files=()
-          mapfile -t changed_files < <(git diff --name-only --diff-filter=ACMR "$BASE_SHA" "$HEAD_SHA")
-
-          for path in "${changed_files[@]}"; do
-            [[ -f "$path" ]] || continue
-
-            if [[ "$path" == *.plist ]]; then
-              python3 - "$path" <<'PY'
-          import plistlib
-          import sys
-
-          path = sys.argv[1]
-          with open(path, 'rb') as handle:
-              plistlib.load(handle)
-          PY
-            fi
-
-            first_line=$(head -n 1 -- "$path" || true)
-            if grep -Eq '^#!.*(^|[[:space:]/])(bash|sh|dash|zsh|ksh)([[:space:]]|$)' <<<"$first_line"; then
-              shellcheck --severity=error -- "$path"
-            fi
-          done
-
-      - name: Test coordinator broker and daemon lifecycle
-        run: node --test tests/install-git-maintenance-wrapper.test.mjs tests/site-hooks-refresh.test.mjs tests/git-maintenance-wrapper.test.mjs tests/git-shim.test.mjs tests/git-partial-compact.test.mjs tests/github-follow-latest-activity.test.mjs tests/github-event-lifecycle.test.mjs tests/github-event-sweep.test.mjs tests/github-coordinator-node-runtime.test.mjs tests/github-webhook-ingress-health.test.mjs tests/github-webhook-receiver-log.test.mjs tests/github-webhook-relay.test.mjs tests/github-coordinator-graphql.test.mjs tests/github-coordinator-mutation-deadline.test.mjs tests/github-coordinator-bounded-wire.test.mjs tests/github-coordinator-rc-cache.test.mjs tests/rc-env-loader-closure.test.mjs .codex/repo-pr-gate-dispatch.test.mjs bin/pr-gate-cache.test.mjs bin/where-to-fix-manifest-source.test.mjs bin/daily-brief-owner-policy.test.mjs
-
-      - name: Test corpus account recreation kit
-        run: node --test tests/corpus-account-backup.test.mjs tests/corpus-account-bootstrap.test.mjs
-
-      - name: Test residential fetch launcher
-        run: node --test tests/residential-fetch.test.mjs
-
-      - name: Test orphan reaper and disk sentinel
-        run: node --test tests/disk-r2-reaper-sentinel.test.mjs
-
-      - name: Test shared resource guard and hook lifecycle
-        run: node --test bin/agent-resource-guard.test.mjs bin/agent-command-observer.test.mjs bin/git-safety-policy.test.mjs tests/hook-dispatch.test.mjs tests/session-env.test.mjs tests/resource-governor-config.test.mjs tests/agent-session-termination.test.mjs
+        # Same script as the local Stop hook: the suite lives in bin/workspace-check.mjs.
+        run: node bin/workspace-check.mjs --all --base "$BASE_SHA" --head "$HEAD_SHA"
 
       - name: Validate PR body contract
         shell: bash --noprofile --norc -eo pipefail {0}

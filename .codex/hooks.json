@@ -89,6 +89,16 @@
             "statusMessage": "Verifica dello stato terminale delle PR"
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'w=\"${WORKSPACE:-${CODEX_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-$PWD}}}\"; [ -f \"$w/bin/workspace-check.mjs\" ] || w=\"$w/..\"; [ -f \"$w/bin/workspace-check.mjs\" ] || exit 0; exec node \"$w/bin/workspace-check.mjs\" --stop-hook'",
+            "timeout": 300,
+            "statusMessage": "Controlli del repo root sui file toccati"
+          }
+        ]
       }
     ]
   }
