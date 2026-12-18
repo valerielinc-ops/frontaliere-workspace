@@ -5,10 +5,11 @@ suo perché. Procedure, misure e cronologia stanno in
 `.agents/references/workspace-operational-details.md` (qui sotto: il
 riferimento): leggi solo la sezione citata quando ti serve.
 
-Quello che non va mai fatto è imposto anche da strumenti: deny rule in
-`.claude/settings.json`, hook in `bin/` e nel sito, check in CI. Un blocco
-spiega il proprio motivo: correggi la causa invece di cercare un comando
-equivalente che lo aggiri.
+Gli agenti hanno piena libertà d'azione, anche sulle azioni che non si
+annullano: per scelta del proprietario (2026-12-18) non ci sono deny rule.
+Restano alcuni hook in `bin/` e nel sito e i check in CI, nati da incidenti
+precisi: un blocco spiega il proprio motivo, quindi correggi la causa invece di
+cercare un comando equivalente che lo aggiri.
 
 ## Avvio e confini
 
@@ -30,59 +31,62 @@ equivalente che lo aggiri.
 
 | Cartella | Origin | Ruolo |
 |---|---|---|
-| `frontaliere-si-o-no/` | `valerielinc-ops/frontaliere-si-o-no` | Sito, SPA e sorgente del package articoli/engine. |
-| `frontaliere-articles/` | `consolatoliechtenstein-art/frontaliere-articles` | Mirror pubblicatore del corpus e dell'API dati. |
+| `frontaliere-si-o-no/` | `valerielinc-ops/frontaliere-si-o-no` | Sito, SPA, engine degli articoli e codice dei crawler. |
 | `frontaliere-operator/` | `valerielinc-ops/frontaliere-operator` | Repository operativo privato. |
+| `frontaliere-articles/` | nessuno raggiungibile | Copia locale del corpus ferma all'11-11-2026: serve solo per il loader di Remote Config, per `node_modules` e per il manifest letto da `bin/where-to-fix`. |
 
-- L'identità del corpus vive solo in `config/corpus-identity.json`, letta da
-  `bin/corpus-identity.mjs`: se l'account cambia si modifica quel file, non gli
-  strumenti. L'account `nanakokyobashi-rgb` è dismesso dal 2026-11-29 e compare
-  solo in riferimenti storici. Dettagli: «Repository: identità del corpus e
-  clone» nel riferimento.
+- Dal 2026-12-15 corpus degli articoli e crawler non sono più su GitHub: girano
+  nel progetto GCP `frontaliere-ticino` (europe-west6), e GitHub resta per
+  codice e CI. Il corpus è un bundle git in `gs://frontaliere-ticino-corpus`,
+  generato e pubblicato dai Cloud Run Job `corpus-gen`, `corpus-work` e
+  `corpus-tick`, e si clona e si pusha con `runner/lib/gcs-git.mjs` del corpus.
+  I crawler girano di notte sulla VM spot `crawler-vm`; i Job `crawler-wave`
+  servono ai lanci mirati. Comandi e procedure: «Corpus e crawler su GCP» nel
+  riferimento. Lo stato operativo corrente è nei passaggi di consegne in
+  `~/.config/frontaliere/recupero-corpus-definitivo-2026-12-14/` (il più
+  recente è `PASSAGGIO-<data>.md`).
 - Il clone del sito sul laptop principale è completo; sul Mac host agenti è
   parziale `blob:none`. Prima di applicare ricette da clone shallow
   (`--no-thin --force`) verifica `git rev-parse --is-shallow-repository` e
   `git config remote.origin.partialclonefilter`: su un clone parziale fanno
   danni.
-- Non clonare i circa 100 repo shard `frontaliere-<cantone>-<locale>` o
-  `frontaliere-articoli*-<locale>`: sono target di deploy generati da 20-26 GB.
-  Per ispezionarli usa GitHub API o la superficie pubblicata.
+- Non clonare i circa 100 repo shard `frontaliere-<cantone>-<locale>`: sono
+  target di deploy generati da 20-26 GB. Per ispezionarli usa GitHub API o la
+  superficie pubblicata.
 
 ## Confine sito-corpus
 
-- Il sito consuma JSON pubblicato via HTTP: non importa
-  `frontaliere-articles/content/**` a build time.
-- Il codice condiviso nasce in `frontaliere-si-o-no/packages/articles`: le
-  modifiche all'engine si fanno lì e poi scendono nel repo pubblicatore.
-- Il corpus pubblica `dist/api/` su GitHub Pages/R2 e notifica il sito. I
-  workflow dei due repo possono divergere: prima di modificare mirror o deploy
-  leggi «Stato del mirror» nel riferimento.
+- Il sito consuma il corpus via HTTP da
+  `https://cdn.frontaliereticino.ch/edge/articles-api/` (R2 dietro il Worker,
+  scritto dal job `corpus-work`) e non importa sorgenti del corpus a build
+  time: così un articolo va live senza un deploy del sito.
+- Il codice condiviso nasce in `frontaliere-si-o-no/packages/articles`. Non c'è
+  più un mirror automatico verso il corpus: dopo il merge nel sito controlla nel
+  clone del corpus che la modifica sia arrivata e, se manca, portala con un
+  push `gcs-git` nello stesso giro.
 - `SiteShellContract` attraversa il confine senza un import verificabile: se
   cambia il contratto, aggiorna e verifica nello stesso giro anche la metà
-  `host/` del repo pubblicatore.
-- Per conoscere lo stato del corpus leggi per primo `dist/api/manifest.json`:
+  `host/` del corpus.
+- Per conoscere lo stato del corpus leggi per primo `manifest.json` dell'API:
   `commit` lo identifica e `counts` rivela un set troncato.
 
 ## Credenziali e produzione
 
 - I secret vivono in Firebase Remote Config, progetto `frontaliere-ticino`. Non
   copiarli in file del repository né nell'output della sessione: il repo root è
-  pubblico e i transcript restano. Le deny rule bloccano la lettura diretta di
-  chiavi e token.
+  pubblico e i transcript restano.
 - Il service account in `~/.config/frontaliere/sa-frontaliere-ticino.json` ha
   poteri da owner di produzione: prima di un comando `gcloud`/`firebase` che
-  cancella o sovrascrive, risolvi esattamente target ed effetto.
+  cancella o sovrascrive, risolvi esattamente target ed effetto. Usalo con una
+  `CLOUDSDK_CONFIG` dedicata (procedura in «Corpus e crawler su GCP»), così non
+  cambi la configurazione gcloud globale delle altre sessioni.
 - Per avere le variabili usa `source bin/rc-env.sh` dalla root; se fallisce, la
   riga `✖` dice la causa. Un parametro nuovo va aggiunto alla mappa `RC_TO_ENV`
-  di `frontaliere-articles/generator/scripts/load-rc-env.mjs`, altrimenti il
-  loader non lo esporta.
-- Il PAT `GITHUB_PAT_NANAKO` è morto (403 suspended): non usarlo. Il PAT
-  dell'owner del corpus lo legge solo il coordinatore launchd di quell'identità.
-  Dopo la rotazione di un token forza il refresh della cache del coordinatore
-  con `FRONTALIERE_GH_RC_REFRESH=1`.
-- Loader, PAT del corpus e cache nel portachiavi: «Credenziali: loader, PAT del
-  corpus e cache del coordinatore» nel riferimento. Ruoli, autenticazione e
-  recupero della chiave: «Credenziali».
+  di `frontaliere-articles/generator/scripts/load-rc-env.mjs` (nella copia
+  locale del corpus), altrimenti il loader non lo esporta.
+- Loader e cache del coordinatore nel portachiavi: «Credenziali: loader e cache
+  del coordinatore» nel riferimento. Ruoli, autenticazione e recupero della
+  chiave: «Credenziali».
 
 ## Candidature automatizzate
 
@@ -175,8 +179,6 @@ risposta ancora necessaria restano espliciti, senza promettere autonomia totale.
   `bin/github-coordinator-release deploy`. Non avviare copie del coordinatore
   fuori da launchd. Diagnosi locale senza auto-avvio:
   `bin/gh-frontaliere health --alert-only`.
-- `bin/gh-consolato` usa la coda dell'identità owner del corpus, che condivide
-  la quota con la CI del corpus: non usarla per distribuire il carico.
 - Subscription, observer condivisi, gc, webhook, tunnel, corsie e launchd:
   «Coordinatore GitHub locale» nel riferimento.
 
@@ -188,14 +190,14 @@ risposta ancora necessaria restano espliciti, senza promettere autonomia totale.
   linked worktree della root lo stesso controllo gira da solo come Stop hook.
   Una modifica alla root è pronta per la PR quando `workspace-check` è verde e
   hai seguito la skill `verify`, con gli esiti nel body della PR.
-- Corpus/API: `cd frontaliere-articles && npx -y tsx@4 scripts/build-api.mjs`.
-  Usa `tsx`, non `node`: i sorgenti hanno specificatori ESM relativi senza
-  estensione.
+- Corpus: lavora su un clone preso da GCS (procedura nel riferimento). I suoi
+  script si eseguono con `tsx`, non con `node`, perché i sorgenti hanno
+  specificatori ESM relativi senza estensione.
 - Sito: gli script di `frontaliere-si-o-no/package.json` (`test`,
   `build:fast`, ...).
 - Il sito è grande: non crearne un secondo clone. Crea i worktree sparse con
-  `frontaliere-si-o-no/scripts/dev/fast-worktree.sh <nome> [--add <path>]` (il
-  corpus ha il suo helper omonimo) e apri l'agente nel percorso stampato.
+  `frontaliere-si-o-no/scripts/dev/fast-worktree.sh <nome> [--add <path>]` e
+  apri l'agente nel percorso stampato.
 - Non disattivare lo sparse sul sito: materializza circa 5,5 GiB di `public/` e
   `data/`, e il 2026-11-15 quattro worktree così hanno riempito il disco. La
   guardia delle risorse lo blocca.
@@ -217,15 +219,16 @@ risposta ancora necessaria restano espliciti, senza promettere autonomia totale.
 
 ## Git, PR e merge
 
-- `gh` è autenticato come `valerielinc-ops`. Per il corpus specifica sempre
-  `--repo consolatoliechtenstein-art/frontaliere-articles` quando non sei
-  sicuramente nel suo checkout.
-- Il sito ha admin, il corpus solo write. Gli shard non si modificano a mano.
-  Se eccezionalmente serve l'identità del proprietario del corpus, usa
-  `bin/gh-consolato`: il token sta nel coordinatore dell'owner e la sessione non
-  carica Remote Config.
-- Sito e corpus: test verdi, review automatica, auto-merge dopo `## LGTM`. Non
-  mergiare a mano una PR che il ciclo sta seguendo.
+- `gh` è autenticato come `valerielinc-ops`, con admin su sito e workspace. Gli
+  shard sono generati dal deploy: non si modificano a mano.
+- Sito: test verdi, review automatica, auto-merge dopo `## LGTM`. Non mergiare a
+  mano una PR che il ciclo sta seguendo, perché il ciclo la segue fino al
+  deploy.
+- Corpus: niente PR né review. Si pusha direttamente su GCS con `gcs-git`
+  (sync, rebase su `origin/main`, push con `--writer <id>`). `generator/**` è
+  live al push, perché ogni esecuzione clona il corpus: un ramo nuovo va dietro
+  un flag spento finché non è provato. `runner/**` richiede invece il rebuild
+  dell'immagine e l'update dei job.
 - Root (`valerielinc-ops/frontaliere-workspace`): nessuna review automatica.
   Dopo `gh pr create` attiva
   `gh pr merge <N> --repo valerielinc-ops/frontaliere-workspace --auto --squash`:
@@ -240,16 +243,19 @@ risposta ancora necessaria restano espliciti, senza promettere autonomia totale.
   `## Non implementato (ancora)`, con bullet sostanziosi prima di qualsiasi
   sottosezione. Ogni bullet di `Non implementato (ancora)` dice
   `in questa PR`, `PR concatenata #N`, `blocked: <causa>` oppure
-  `per scelta`/`by construction`: «fuori scope» da solo non basta.
+  `per scelta`/`by construction`: «fuori scope» da solo non basta. Gli stati
+  decisionali vogliono nello stesso bullet `Motivo:` e `Prossimo passo:`
+  concreti, senza segnaposto: il gate del body rifiuta la PR.
 - Permessi, push insoliti o gate PR: «Pushare e aprire PR» nel riferimento.
 
 ## Sincronizzazione del ciclo agentico
 
-- `frontaliere-articles/scripts/ci/loop-sync-manifest.json` decide dove
-  correggere un file condiviso; prima di modificarlo esegui
-  `bin/where-to-fix <percorso>`. Con `identical` correggi nel sito e lascia che
-  la modifica scenda: correggere nel corpus crea `corpus-ahead`. Con `adapted` e
-  `corpus-only` correggi nel corpus; senza voce non c'è vincolo di mirror.
+- `scripts/ci/loop-sync-manifest.json` del corpus decide dove correggere un file
+  condiviso; prima di modificarlo esegui `bin/where-to-fix <percorso>`, che lo
+  legge dalla copia locale (ferma all'11-11: un file aggiunto dopo può mancare).
+  Con `identical` correggi nel sito e poi allinea il corpus (vedi «Confine
+  sito-corpus»): correggere solo nel corpus crea `corpus-ahead`. Con `adapted` e
+  `corpus-only` correggi nel corpus; senza voce non c'è vincolo.
 - Quando chiudi un `site-ahead`, controlla anche file, workflow e test nominati
   dal codice ma non importati: il drift check confronta solo i file elencati.
 
@@ -263,7 +269,7 @@ risposta ancora necessaria restano espliciti, senza promettere autonomia totale.
   morta» nel riferimento; processi residui e disco: «Processi orfani e
   sentinella del disco».
 
-## Hook, guardie e deny rule
+## Hook e guardie
 
 - Gli hook restano attivi dalla root in `.claude/settings.json` e in
   `.codex/hooks.json` e si caricano all'avvio: dopo una modifica le sessioni già
@@ -275,14 +281,6 @@ risposta ancora necessaria restano espliciti, senza promettere autonomia totale.
 - `bin/git-safety-policy.mjs` blocca i bypass degli hook git (`core.hooksPath`,
   `--no-verify`, `commit -n`, `HUSKY=0`) e `git stash` non etichettato, perché
   la pila di stash è condivisa tra worktree.
-- Le deny rule di `.claude/settings.json` coprono ciò che non si può annullare:
-  lettura di chiavi e token, comandi git che buttano lavoro non committato
-  (`reset --hard`, `checkout --`, `restore`, `clean`,
-  `worktree remove --force`), force push (`--force-with-lease` resta libero),
-  merge con `--admin`, cancellazione di dati di produzione. Per togliere un file
-  dall'indice usa `git reset -q -- <path>`. Se un comando bloccato serve
-  davvero, chiedi al proprietario di eseguirlo lui. Elenco e motivi: «Deny rule
-  e controllo di fine turno» nel riferimento.
 
 ## Invarianti delle deleghe
 
