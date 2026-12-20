@@ -447,7 +447,7 @@ export async function runDiskSentinel(options = {}) {
   let issueStatus;
   if (options.inventoryEnabled ?? !options.metrics) {
     if (!state.inventory || nowEpoch - state.inventory.measuredAt >= INVENTORY_INTERVAL_S) {
-      state.inventory = measureInventory({ homeDir, workspaceRoot, nowEpoch, runCommand });
+      state.inventory = measureInventory({ homeDir, workspaceRoot, nowEpoch, runCommand, registry: options.hostDataRegistry });
       delete state.lastHealthyIssueCheck;
     }
     const unhealthy = nowMetrics.freeBytes !== null && nowMetrics.freeBytes < 10 * GIB
