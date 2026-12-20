@@ -6,8 +6,13 @@ import { coordinatorGh, DAY_MS, formatGiB, GIB, SITE_AND_CORPUS, SITE_REPO } fro
 export const INVENTORY_INTERVAL_S = DAY_MS / 1000;
 const ISSUE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
-export function measureInventory({ homeDir, workspaceRoot, nowEpoch, runCommand }) {
-  const registry = JSON.parse(readFileSync(new URL('../config/host-data-dirs.json', import.meta.url), 'utf8'));
+// The registry of host data directories. Callers (and tests) may pass their own,
+// so a test does not depend on which real entries exist in config/host-data-dirs.json.
+export function loadHostDataRegistry() {
+  return JSON.parse(readFileSync(new URL('../config/host-data-dirs.json', import.meta.url), 'utf8'));
+}
+
+export function measureInventory({ homeDir, workspaceRoot, nowEpoch, runCommand, registry = loadHostDataRegistry() }) {
   const today = new Date(nowEpoch * 1000).toISOString().slice(0, 10);
   const roots = [
     { path: join(homeDir, 'Downloads'), kind: 'downloads' },

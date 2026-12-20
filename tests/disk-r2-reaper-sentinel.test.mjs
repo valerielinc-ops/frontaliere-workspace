@@ -773,7 +773,7 @@ test('la sentinella misura cinque radici una volta al giorno e riusa una sola is
   const site = join(workspace, 'frontaliere-si-o-no', '.claude', 'worktrees');
   const corpus = join(workspace, 'frontaliere-articles', '.claude', 'worktrees');
   const roots = [downloads, share, state, site, corpus];
-  for (const path of [...roots, join(share, 'consolato-article14')]) mkdirSync(path, { recursive: true });
+  for (const path of [...roots, join(share, 'fixture-scaduta')]) mkdirSync(path, { recursive: true });
   let overloaded = true;
   let incomplete = false;
   let measured = [];
@@ -804,6 +804,7 @@ test('la sentinella misura cinque radici una volta al giorno e riusa una sola is
     homeDir: home, workspaceRoot: workspace, nowEpoch: now, gitBin: 'fake-git',
     metrics: { freeBytes: gib * GIB }, notify: () => true,
     inventoryEnabled: true, shortHost: 'agent-fixture', runCommand,
+    hostDataRegistry: { share: { 'fixture-scaduta': { purpose: 'Fixture di test', expiresOn: '2026-12-31' } }, state: {} },
   });
   const first = await run(9);
   assert.equal(first.issueStatus, 'created');
@@ -813,7 +814,7 @@ test('la sentinella misura cinque radici una volta al giorno e riusa una sola is
   assert.match(mutations[0].join(' '), /Volume dati con 9\.00 GiB liberi/);
   assert.match(mutations[0].join(' '), /~\/Downloads \(6\.00 GiB\)/);
   assert.match(mutations[0].join(' '), /sconosciuta \(2\.00 GiB\) senza registrazione/);
-  assert.match(mutations[0].join(' '), /consolato-article14.*scaduta/);
+  assert.match(mutations[0].join(' '), /fixture-scaduta.*scaduta/);
   assert.match(mutations[0].join(' '), /16\.00 GiB complessivi/);
   assert.ok(!mutations[0].join(' ').includes(home));
   now += 3600;
@@ -824,7 +825,7 @@ test('la sentinella misura cinque radici una volta al giorno e riusa una sola is
   assert.deepEqual(mutations[1].slice(0, 3), ['issue', 'edit', '123']);
   overloaded = false;
   incomplete = true;
-  rmSync(join(share, 'consolato-article14'), { recursive: true });
+  rmSync(join(share, 'fixture-scaduta'), { recursive: true });
   now += 86400;
   assert.equal((await run(25)).issueStatus, 'idle');
   assert.equal(issue.state, 'OPEN');
