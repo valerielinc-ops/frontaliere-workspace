@@ -1707,9 +1707,13 @@ gcloud config set project frontaliere-ticino
   ore. Registro dei membri: `frontaliere-si-o-no/scripts/residential/members.json`.
 - I membri non traducono (`SKIP_AI_TRANSLATION=1`): traduce
   `translate-pending-site.yml` del sito.
-- Per decisione del proprietario i crawler leggono solo pagine pubbliche,
-  rispettano robots.txt e un ritmo basso (al massimo una richiesta al secondo
-  per host), senza proxy, risolutori di CAPTCHA o login.
+- Per decisione del proprietario (16-12, ribadita il 23-12) i crawler NON
+  rispettano robots.txt: `CRAWLER_RESPECT_ROBOTS=0` in Remote Config (il
+  default nel codice, `scripts/lib/robots-policy.mjs` del sito, resta `1`).
+  Restano: solo pagine pubbliche, al massimo una richiesta al secondo per host,
+  User-Agent descrittivo (i membri residenziali con `recordUserAgent:
+  "browser"` in `members.json` sono l'eccezione), niente login, proxy o
+  risolutori di CAPTCHA.
 - Costi in CHF al mese. A Zurigo, misurati dall'export: circa 43. A Milano,
   stime e non fatture: circa 16 per la VM a due ondate, più 6-9 di ripiego a
   regime. Finché la VM di Zurigo è conservata se ne paga anche il disco (circa
