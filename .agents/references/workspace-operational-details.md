@@ -1575,7 +1575,8 @@ fa rete; la rimozione e' un passo interattivo separato.
 
 Dopo la sospensione degli account GitHub che ospitavano il corpus, corpus degli
 articoli e crawler girano nel progetto GCP `frontaliere-ticino`, regione
-europe-west6. GitHub resta per codice e CI di sito, workspace e
+europe-west6 (le VM `crawler-vm` e `corpus-gen-milano` stanno invece a Milano,
+europe-west8). GitHub resta per codice e CI di sito, workspace e
 `frontaliere-operator`. Decisione del proprietario (2026-12-14): il corpus non
 torna su GitHub e non si aprono account nuovi per ospitarlo. Lo stato
 operativo corrente, con prove e lavori aperti, è nei passaggi di consegne in
@@ -1623,6 +1624,10 @@ gcloud config set project frontaliere-ticino
   servono, dalla radice del corpus,
   `gcloud builds submit --region=europe-west6 --ignore-file=runner/.gcloudignore --config=runner/cloudbuild.yaml --substitutions=_TAG=<sha8> .`
   e un `gcloud run jobs update` di `corpus-gen`, `corpus-work` e `corpus-tick`.
+- La VM spot `corpus-gen-milano` (`c3-highmem-8`, europe-west8-b) ha un disco da
+  80 GB e a 40 GB non ci sta: immagine e cache git più un checkout per ognuna
+  delle 14 corsie fanno circa 38-41 GiB, contro circa 35 utili (calcolo del 23-12
+  su base misurata), e a 40 GB ci sono già stati gli ENOSPC del 20/21-12.
 - Cloud Run Job:
   - `corpus-gen` (2 vCPU, 8 GiB): genera gli articoli;
   - `corpus-work` (4 vCPU, 16 GiB, fino a 150 minuti): `publish-batch`,
@@ -1664,14 +1669,30 @@ gcloud config set project frontaliere-ticino
 
 ### Crawler
 
-- L'ondata notturna gira sulla VM spot `crawler-vm` (e2-highmem-4,
-  europe-west6-a): Scheduler `crawler-vm-start` alle 21:00Z e `crawler-vm-retry`
-  alle 01:00Z, che riprende un'ondata interrotta da una prelazione. In
-  `gs://frontaliere-ticino-crawler/vm/` stanno `config.json`, `current.json`
-  (ultima ondata registrata), `waves/<id>.json` (esito, `complete: true` a fine
-  ondata) e `waves/<id>/logs/NN.log`; lo stato è anche in Firestore
-  `crawler_waves`. Codice in `frontaliere-si-o-no/infra/crawler-runner/vm/`;
-  `deploy.sh` si lancia a VM spenta, fuori dalla finestra dell'ondata.
+- Le ondate girano sulla VM spot `crawler-vm` (`c3-highmem-8`, europe-west8-c,
+  dal 23-12): Scheduler `crawler-vm-start` alle 09:00 e 21:00 UTC e
+  `crawler-vm-retry` alle 01:00 e 13:00 UTC, che riprende un'ondata interrotta
+  da una prelazione. Bucket, registro immagini, Scheduler e job `crawler-wave`
+  restano in europe-west6. In `gs://frontaliere-ticino-crawler/vm/` stanno
+  `config.json`, `current.json` (ultima ondata registrata), `waves/<id>.json`
+  (esito, `complete: true` a fine ondata) e `waves/<id>/logs/NN.log`; lo stato è
+  anche in Firestore `crawler_waves`. Codice e runbook in
+  `frontaliere-si-o-no/infra/crawler-runner/vm/`; `deploy.sh` (file della VM e
+  immagine del job `crawler-wave`) si lancia a VM spenta, fuori dalla finestra
+  dell'ondata.
+- Ritorno a Zurigo, da un checkout del sito a `origin/main` e con la
+  `CLOUDSDK_CONFIG` dedicata:
+  `CRAWLER_VM_ZONE=europe-west6-a infra/crawler-runner/vm/provision.sh`.
+  Ripunta i due Scheduler e il ripiego svizzero si spegne da solo. La VM di
+  Zurigo (europe-west6-a) è ferma e conservata: non cancellarla finché due
+  ondate vere a Milano non sono verdi.
+- Siti che rifiutano l'IP italiano: la VM rilancia dalla Svizzera, col job
+  `crawler-wave`, solo i membri con un rifiuto di rete oppure con annunci vuoti
+  o dimezzati (stato in `groups.NN.egressFallback` dell'ondata). Se il lancio
+  svizzero termina pulito e non legge più di Milano, scrive
+  `vm/egress/<slug>.json` e per 7 giorni il solo calo non rilancia quel membro;
+  il rifiuto di rete rilancia sempre. `"egressFallback": false` in
+  `config.json` spegne il ripiego.
 - I Cloud Run Job `crawler-wave` (25 task, uno per gruppo) e
   `crawler-wave-large` (un gruppo pesante con `GROUP_OVERRIDE=NN`) servono ai
   lanci mirati, sempre con `--tasks 1`: `GROUP_OVERRIDE` e
@@ -1689,4 +1710,7 @@ gcloud config set project frontaliere-ticino
 - Per decisione del proprietario i crawler leggono solo pagine pubbliche,
   rispettano robots.txt e un ritmo basso (al massimo una richiesta al secondo
   per host), senza proxy, risolutori di CAPTCHA o login.
-- Costo misurato: circa 13,5 CHF al mese per la VM, disco compreso.
+- Costi in CHF al mese. A Zurigo, misurati dall'export: circa 43. A Milano,
+  stime e non fatture: circa 16 per la VM a due ondate, più 6-9 di ripiego a
+  regime. Finché la VM di Zurigo è conservata se ne paga anche il disco (circa
+  5,4, stima).
