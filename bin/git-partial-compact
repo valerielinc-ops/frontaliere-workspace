@@ -220,6 +220,16 @@ function partialRemote(repo, gitBin) {
   return promisorRemotes[0] || null;
 }
 
+// The measurement takes about an hour and agents remove their worktrees
+// meanwhile. Runs git inside one of them: null when its directory is gone, an
+// error for any other failure.
+function gitInWorktree(worktree, args, options) {
+  const result = git(worktree.path, args, { ...options, raw: true, allowFailure: true });
+  if (result.status === 0) return result;
+  if (!fs.existsSync(worktree.path)) return null;
+  throw new Error(`git ${args.join(' ')} fallito nel worktree ${worktree.path}: ${String(result.stderr || '').trim()}`);
+}
+
 function parseWorktrees(repo, gitBin) {
   const output = git(repo, ['worktree', 'list', '--porcelain', '-z'], { gitBin });
   const worktrees = [];
@@ -246,9 +256,11 @@ function parseWorktrees(repo, gitBin) {
   return worktrees
     .map((worktree) => ({ ...worktree, path: path.resolve(worktree.path) }))
     .filter((worktree) => fs.existsSync(worktree.path))
-    .map((worktree) => {
-      const gitDirRaw = git(worktree.path, ['rev-parse', '--git-dir'], { gitBin });
-      return { ...worktree, head: git(worktree.path, ['rev-parse', 'HEAD'], { gitBin }), gitDir: path.resolve(worktree.path, gitDirRaw) };
+    .flatMap((worktree) => {
+      const gitDir = gitInWorktree(worktree, ['rev-parse', '--git-dir'], { gitBin });
+      const head = gitDir && gitInWorktree(worktree, ['rev-parse', 'HEAD'], { gitBin });
+      if (!head) return [];
+      return [{ ...worktree, head: head.stdout.trimEnd(), gitDir: path.resolve(worktree.path, gitDir.stdout.trimEnd()) }];
     });
 }
 
@@ -290,8 +302,8 @@ function enumerateRoots(repo, gitBin, worktrees, refList) {
   const reflogTips = reflogOutput.split(/\r?\n/).filter(Boolean);
   const worktreeReflogs = [];
   for (const worktree of worktrees) {
-    const output = git(worktree.path, ['reflog', 'show', '--format=%H', 'HEAD'], { gitBin });
-    worktreeReflogs.push(...output.split(/\r?\n/).filter(Boolean));
+    const result = gitInWorktree(worktree, ['reflog', 'show', '--format=%H', 'HEAD'], { gitBin });
+    if (result) worktreeReflogs.push(...result.stdout.split(/\r?\n/).filter(Boolean));
   }
   const roots = unique([...refTips, ...worktrees.map((worktree) => worktree.head), ...reflogTips, ...worktreeReflogs]);
   if (roots.length === 0) throw new Error('nessun ref, HEAD o reflog da conservare');
@@ -468,7 +480,8 @@ function serverKnownTips(repoInfo, remote) {
 function listWorktreeIndexBlobs(repoInfo, worktrees) {
   const entries = [];
   for (const worktree of worktrees) {
-    const result = git(worktree.path, ['ls-files', '--stage', '-t', '-z'], { gitBin: repoInfo.gitBin, raw: true, encoding: null });
+    const result = gitInWorktree(worktree, ['ls-files', '--stage', '-t', '-z'], { gitBin: repoInfo.gitBin, encoding: null });
+    if (!result) continue;
     const raw = result.stdout;
     let start = 0;
     for (let end = raw.indexOf(0); end >= 0; end = raw.indexOf(0, start)) {
@@ -712,9 +725,12 @@ function renderReport(result, options) {
       process.stdout.write(`Spazio stimato richiesto: ${bytes(result.estimatedPackBytes)}; libero: ${bytes(result.freeBytes)}\n`);
     }
     if (result.thresholdBytes !== null) process.stdout.write(`Soglia --if-needed: ${bytes(result.thresholdBytes)} (${result.reason})\n`);
-    process.stdout.write('Piano:\n');
-    for (const item of result.plan) process.stdout.write(`  - ${item}\n`);
-    if (!result.applyAllowed) process.stdout.write(`Apply bloccato da operazioni aperte: ${result.safetyBlockers.join(', ')}\n`);
+    // A run skipped before the measurement (below threshold) has no plan.
+    if (result.plan) {
+      process.stdout.write('Piano:\n');
+      for (const item of result.plan) process.stdout.write(`  - ${item}\n`);
+      if (!result.applyAllowed) process.stdout.write(`Apply bloccato da operazioni aperte: ${result.safetyBlockers.join(', ')}\n`);
+    }
   }
   if (result.result === 'success') process.stdout.write(`Compattazione verificata: ${result.packCountAfter} pack (${bytes(result.packBytesAfter)})\n`);
   else if (result.result === 'skipped') process.stdout.write(`Nessuna compattazione: ${result.reason}\n`);
@@ -797,6 +813,21 @@ function quarantinePackAndIndexes(repoInfo, initialPackFiles, newPackNames, quar
 function rewriteIndexes(repoInfo) {
   git(repoInfo.repo, ['multi-pack-index', 'write'], { gitBin: repoInfo.gitBin });
   git(repoInfo.repo, ['commit-graph', 'write', '--reachable'], { gitBin: repoInfo.gitBin });
+}
+
+// The MIDX is only a cache over the packs. One that names a pack which is gone
+// makes every `multi-pack-index write` fail ("could not load pack N") without
+// ever being replaced (on the site from 2026-12-13 to 12-23): drop it and write
+// it anew.
+function refreshMidx(repoInfo) {
+  const args = ['multi-pack-index', 'write', '--no-progress'];
+  const result = git(repoInfo.repo, args, { gitBin: repoInfo.gitBin, raw: true, allowFailure: true });
+  if (result.status === 0) return;
+  const detail = String(result.stderr || '').trim();
+  if (!detail.includes('could not load pack')) throw new Error(`git multi-pack-index write: ${detail}`);
+  process.stderr.write(`git-partial-compact: il MIDX nomina un pack che non esiste più, lo ricreo (${detail})\n`);
+  fs.rmSync(path.join(repoInfo.packDir, 'multi-pack-index'), { force: true });
+  git(repoInfo.repo, args, { gitBin: repoInfo.gitBin });
 }
 
 function objectList(repoInfo, roots, filterBlobs, printMissing = false) {
@@ -943,7 +974,7 @@ function applyCompaction(repoInfo, options, measurement, statePaths) {
     if (availableBytes < needed) throw new Error(`spazio insufficiente: richiesti ${needed} byte (${bytes(needed)}), disponibili ${availableBytes} byte (${bytes(availableBytes)})`);
     // A fresh MIDX makes every object lookup of pack-objects and of the
     // verification a binary search instead of a scan of thousands of packs.
-    git(repoInfo.repo, ['multi-pack-index', 'write', '--no-progress'], { gitBin: repoInfo.gitBin });
+    refreshMidx(repoInfo);
     // The measurement can take long on a busy host: worktrees and their status
     // are read again right before the swap, so the comparison window is short.
     measurement.worktrees = parseWorktrees(repoInfo.repo, repoInfo.gitBin);
@@ -1204,6 +1235,7 @@ function main() {
     } catch (error) {
       result.result = 'failure';
       result.error = error.message;
+      process.stderr.write(`git-partial-compact: ${error.message}\n`);
       renderReport(result, options);
       process.exitCode = 1;
     }
