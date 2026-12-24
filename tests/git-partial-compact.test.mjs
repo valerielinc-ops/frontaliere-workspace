@@ -785,3 +785,74 @@ test('blob remoto mancante viene recuperato in lazy fetch economico', { skip: IN
   assert.equal(existsObject(fixture.repo, fixture.oldBlob), true);
   assert.ok(packNames(fixture.repo).length > before, 'il fetch deve aggiungere il pack promisor del blob richiesto');
 });
+
+// Il job notturno gira senza --json: il salto sotto soglia non ha un piano.
+test('--if-needed sotto soglia esce 0 anche nel resoconto testuale', { skip: INTEGRATION_SKIP }, (t) => {
+  const root = tempRoot(t, 'git-partial-compact-threshold-text-');
+  const fixture = createFixture(root);
+  const result = runTool(['--repo', fixture.repo, '--apply', '--if-needed'], root, {}, { allowFailure: true });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Soglia --if-needed: 10\.00 GiB \(sotto soglia\)/);
+  assert.match(result.stdout, /Nessuna compattazione: sotto soglia/);
+  assert.doesNotMatch(result.stdout, /Piano:/);
+});
+
+// La misura dura circa un'ora: un worktree puo' sparire fra l'elenco e uno
+// qualsiasi dei comandi git eseguiti al suo interno.
+for (const [step, matches] of [
+  ['rev-parse', "args.includes('rev-parse') && args.includes('--git-dir')"],
+  ['reflog', "args.includes('reflog') && !args.includes('--all')"],
+  ['ls-files', "args.includes('ls-files')"],
+]) {
+  test(`un worktree rimosso subito prima di ${step} non fa fallire la run`, { skip: INTEGRATION_SKIP }, (t) => {
+    const root = tempRoot(t, 'git-partial-compact-removed-');
+    const fixture = createFixture(root);
+    const sentinel = join(root, 'removed-once');
+    const fakeGit = join(root, 'git-remove-worktree');
+    writeFileSync(fakeGit, `#!/usr/bin/env node
+const fs = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2);
+const inTarget = args[args.indexOf('-C') + 1] === process.env.R4_REMOVE_TARGET;
+if (inTarget && ${matches} && !fs.existsSync(process.env.R4_REMOVE_SENTINEL)) {
+  fs.writeFileSync(process.env.R4_REMOVE_SENTINEL, 'removed');
+  fs.rmSync(process.env.R4_REMOVE_TARGET, { recursive: true, force: true });
+}
+const result = spawnSync(process.env.R4_REAL_GIT, args, { stdio: 'inherit', env: process.env });
+process.exit(result.status === null ? 1 : result.status);
+`, { mode: 0o700 });
+    chmodSync(fakeGit, 0o700);
+    const result = runTool(['--repo', fixture.repo, '--apply', '--json'], root, {
+      FRONTALIERE_GIT_BIN: fakeGit,
+      R4_REAL_GIT: GIT,
+      R4_REMOVE_SENTINEL: sentinel,
+      R4_REMOVE_TARGET: realpathSync(fixture.sparse),
+    }, { allowFailure: true });
+    assert.equal(existsSync(sentinel), true, `il worktree e' stato rimosso prima di ${step}`);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).result, 'success');
+    assert.equal(existsObject(fixture.repo, fixture.unpublishedBlob), true);
+  });
+}
+
+test('un MIDX che nomina un pack sparito viene ricreato e la compattazione riesce', { skip: INTEGRATION_SKIP }, (t) => {
+  // Dal 13 al 23/12 sul sito: «could not load pack 14» a ogni `multi-pack-index
+  // write`, sia qui sia nella manutenzione oraria, e i pack sono saliti a 13.576.
+  const root = tempRoot(t, 'git-partial-compact-stale-midx-');
+  const fixture = createFixture(root);
+  const packDirectory = join(fixture.repo, '.git', 'objects', 'pack');
+  const blob = git(fixture.repo, ['hash-object', '-w', '--stdin'], { input: 'gone-' + 'x'.repeat(5000) });
+  const hash = git(fixture.repo, ['pack-objects', join(packDirectory, 'pack')], { input: `${blob}\n` });
+  git(fixture.repo, ['prune-packed']);
+  git(fixture.repo, ['multi-pack-index', 'write']);
+  for (const name of readdirSync(packDirectory)) if (name.startsWith(`pack-${hash}.`)) rmSync(join(packDirectory, name), { force: true });
+  const broken = run(GIT, ['-C', fixture.repo, 'multi-pack-index', 'write'], { allowFailure: true });
+  assert.match(broken.stderr, /could not load pack/, 'la fixture deve riprodurre il MIDX rotto');
+
+  const result = runTool(['--repo', fixture.repo, '--apply', '--json'], root, {}, { allowFailure: true });
+  assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
+  assert.equal(JSON.parse(result.stdout).result, 'success');
+  assert.match(result.stderr, /MIDX nomina un pack che non esiste più/);
+  assert.equal(existsObject(fixture.repo, fixture.unpublishedBlob), true);
+  git(fixture.repo, ['multi-pack-index', 'verify']);
+});
