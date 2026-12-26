@@ -17,7 +17,7 @@ modules="${CORPUS_NODE_MODULES:-$HOME/Projects/frontaliere/frontaliere-articles/
 export GOOGLE_APPLICATION_CREDENTIALS="${GOOGLE_APPLICATION_CREDENTIALS:-$HOME/.config/frontaliere/sa-frontaliere-ticino.json}"
 default_paths=(runner scripts/ci scripts/lib generator engine host)
 
-die() { printf 'corpus-clone: %s\n' "$*" >&2; exit "${2:-1}"; }
+die() { printf 'corpus-clone: %s\n' "$1" >&2; exit "${2:-1}"; }
 usage() { sed -n '4,6p' "${BASH_SOURCE[0]}" | sed 's/^# *//' >&2; exit 64; }
 
 # Un solo processo alla volta tocca il mirror: gli altri aspettano fino a 10 minuti.
