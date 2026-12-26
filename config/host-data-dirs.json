@@ -6,6 +6,9 @@
     "compila-candidatura": {
       "purpose": "Dati di lavoro del compilatore candidature"
     },
+    "corpus-mirror": {
+      "purpose": "Mirror locale unico del corpus su GCS, letto da bin/corpus-clone"
+    },
     "crawler-pilot": {
       "purpose": "Dati del crawler pilota"
     },
