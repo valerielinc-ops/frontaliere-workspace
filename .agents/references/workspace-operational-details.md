@@ -1583,6 +1583,15 @@ operativo corrente, con prove e lavori aperti, è nei passaggi di consegne in
 `~/.config/frontaliere/recupero-corpus-definitivo-2026-12-14/` (il più recente è
 `PASSAGGIO-<data>.md`).
 
+### Costi
+
+- Fonte: export BigQuery `billing_export.gcp_billing_export_v1_*` (EU), completo
+  dopo circa un giorno. Settimana 19-25/12: 97,72 CHF, di cui 57 di Cloud Run Job.
+- Allarme: `monitor-gcp-costs.mjs` del sito, ogni 6 ore, apre la issue «Costi GCP
+  sopra la soglia giornaliera» oltre 8 CHF fatturati in un giorno.
+- Regola: la VM `corpus-gen-milano` è già pagata, un Cloud Run Job lanciato a mano
+  no (0,19 CHF l'ora a 2 vCPU/8 GiB, 0,37 a 4/16).
+
 ### Accesso
 
 `gcloud` con una configurazione dedicata, così non cambi quella globale usata
@@ -1605,7 +1614,13 @@ gcloud config set project frontaliere-ticino
 - Clone e push con `runner/lib/gcs-git.mjs` del corpus (`clone`, `sync`,
   `push`, `fetch-head`), che vuole `@google-cloud/storage` risolvibile (si può
   collegare `frontaliere-articles/node_modules`).
-  - Clone: `node runner/lib/gcs-git.mjs clone corpus <dir>/origin.git --bare`,
+  - Clone sul portatile: `bin/corpus-clone <dir>` (root). Aggiorna l'unico
+    mirror in `~/.local/share/frontaliere/corpus-mirror`, che scarica solo gli
+    incrementali nuovi, e crea `<dir>/origin.git` (copia APFS, nessuno spazio in
+    più) e `<dir>/repo` sparse; `--full` per l'albero intero. Un clone da zero
+    scarica 2,9 GB: non rifarlo a ogni sessione.
+  - Clone altrove, o prima copia del mirror:
+    `node runner/lib/gcs-git.mjs clone corpus <dir>/origin.git --bare`,
     poi `git clone <dir>/origin.git <dir>/repo`.
   - Senza un clone da cui prendere lo strumento: scarica con
     `gcloud storage cp` il `fullBundle` e gli `incrementals` elencati in
@@ -1629,15 +1644,18 @@ gcloud config set project frontaliere-ticino
   delle 14 corsie fanno circa 38-41 GiB, contro circa 35 utili (calcolo del 23-12
   su base misurata), e a 40 GB ci sono già stati gli ENOSPC del 20/21-12.
 - Cloud Run Job:
-  - `corpus-gen` (2 vCPU, 8 GiB): genera gli articoli;
+  - `corpus-gen` (2 vCPU, 8 GiB): riserva della VM per generare gli articoli, e
+    backup notturno (dal 26-12: basta la metà delle risorse di `corpus-work`);
   - `corpus-work` (4 vCPU, 16 GiB, fino a 150 minuti): `publish-batch`,
-    `publish-api`, backup;
+    `publish-api`. Una modifica qui tocca anche la corsia publish della VM;
   - `corpus-tick` (Scheduler `7,37 * * * *`): governa lanci e pubblicazioni,
     apre le issue di guasto su `valerielinc-ops/frontaliere-si-o-no`
     (`runner/lib/issue-report.mjs`) e osserva le ondate dei crawler
     (`runner/lib/crawler-wave-watch.mjs`);
-  - `corpus-dev-*`: prove. `--no-publish` committa comunque nel corpus, quindi
-    dopo serve un `publish-batch --since-manifest`.
+  - `corpus-dev-pb`: prove. `--no-publish` committa comunque nel corpus, quindi
+    dopo serve un `publish-batch --since-manifest`. Gli altri `corpus-dev-*`,
+    fermi dal 15-12, sono stati eliminati il 26-12 (configurazione in
+    `~/.config/frontaliere/costi-gcp-2026-12-26/`).
 - Configurazione nel documento Firestore `config/corpus_runner` (limiti
   giornalieri di generazione e di lancio, tetti per sezione, sezioni dei
   comunicati stampa, intervallo di pubblicazione); si modifica via REST PATCH
@@ -1648,8 +1666,15 @@ gcloud config set project frontaliere-ticino
   ha `commit`, `generatedAt`, `counts`, `files` e `fileHashes`. Commit rimasti
   fuori coda:
   `gcloud run jobs execute corpus-work --region europe-west6 --args="publish-batch,--since-manifest"`.
-- Backup: Scheduler `corpus-backup` alle 02:30, verso il bucket R2 privato
-  `frontaliere-corpus-backup`.
+- Ripubblicare articoli già usciti: `node runner/tools/republish.mjs add ...` nel
+  clone del corpus, dopo il push dei testi. La richiesta va nel lotto successivo
+  della VM, già pagata, senza doppioni e con l'ordine giusto (pagine, un solo
+  publish-api, cantoni). Niente `corpus-work publish` a mano: dal 24 al 26-12 sono
+  costati circa 5 CHF al giorno. Mai un `publish-api` da solo su articoli ancora
+  senza pagina: l'indice avanza e le pagine danno 404 (successo il 26-12).
+- Backup: Scheduler `corpus-backup` alle 02:30, sul job `corpus-gen`, verso il
+  bucket R2 privato `frontaliere-corpus-backup`. `backup,verify` da solo fallisce
+  se dopo l'ultima copia ci sono stati push: per una prova usa `backup`.
 - Costo misurato: circa 0,05 CHF per articolo generato.
 
 ### Codice condiviso tra sito e corpus
@@ -1683,15 +1708,17 @@ gcloud config set project frontaliere-ticino
 - Ritorno a Zurigo, da un checkout del sito a `origin/main` e con la
   `CLOUDSDK_CONFIG` dedicata:
   `CRAWLER_VM_ZONE=europe-west6-a infra/crawler-runner/vm/provision.sh`.
-  Ripunta i due Scheduler e il ripiego svizzero si spegne da solo. La VM di
-  Zurigo (europe-west6-a) è ferma e conservata: non cancellarla finché due
-  ondate vere a Milano non sono verdi.
+  Ricrea la VM, ripunta i due Scheduler e il ripiego svizzero si spegne da solo.
+  La VM di Zurigo è stata eliminata col disco il 26-12, dopo sei ondate complete
+  a Milano.
 - Siti che rifiutano l'IP italiano: la VM rilancia dalla Svizzera, col job
   `crawler-wave`, solo i membri con un rifiuto di rete oppure con annunci vuoti
   o dimezzati (stato in `groups.NN.egressFallback` dell'ondata). Se il lancio
   svizzero termina pulito e non legge più di Milano, scrive
   `vm/egress/<slug>.json` e per 7 giorni il solo calo non rilancia quel membro;
-  il rifiuto di rete rilancia sempre. `"egressFallback": false` in
+  il rifiuto di rete rilancia comunque. Al secondo lancio svizzero di fila senza
+  un annuncio in più il membro si ferma del tutto per 3 giorni, poi per 7
+  (`blockedUntil`). `"egressFallback": false` in
   `config.json` spegne il ripiego.
 - I Cloud Run Job `crawler-wave` (25 task, uno per gruppo) e
   `crawler-wave-large` (un gruppo pesante con `GROUP_OVERRIDE=NN`) servono ai
@@ -1715,6 +1742,5 @@ gcloud config set project frontaliere-ticino
   "browser"` in `members.json` sono l'eccezione), niente login, proxy o
   risolutori di CAPTCHA.
 - Costi in CHF al mese. A Zurigo, misurati dall'export: circa 43. A Milano,
-  stime e non fatture: circa 16 per la VM a due ondate, più 6-9 di ripiego a
-  regime. Finché la VM di Zurigo è conservata se ne paga anche il disco (circa
-  5,4, stima).
+  stime e non fatture: circa 16 per la VM a due ondate, più il ripiego: circa 25
+  misurati dal 23 al 26-12, prima della sosta totale.

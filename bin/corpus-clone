@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# corpus-clone — copia di lavoro del corpus (gs://frontaliere-ticino-corpus) da un unico mirror locale.
+#
+#   bin/corpus-clone <cartella> [percorso-sparse...]   crea <cartella>/origin.git e <cartella>/repo
+#   bin/corpus-clone --full <cartella>                 albero intero invece dello sparse
+#   bin/corpus-clone --sync                            aggiorna solo il mirror
+#
+# Perché: ogni sessione riscaricava il bundle completo (2,9 GB). Fino al 23-12-2026 erano 20-38 GiB al giorno di
+# traffico in uscita, e i cloni completi hanno riempito il disco il 19-12. Il mirror scarica solo gli incrementali
+# nuovi; origin.git è una copia copy-on-write (APFS), quindi non occupa spazio finché non cambia.
+# Il mirror serve solo a leggere: si pusha dalla propria copia con gcs-git (runbook, «Corpus e crawler su GCP»).
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+mirror="${CORPUS_MIRROR_DIR:-$HOME/.local/share/frontaliere/corpus-mirror}"
+modules="${CORPUS_NODE_MODULES:-$HOME/Projects/frontaliere/frontaliere-articles/node_modules}"
+export GOOGLE_APPLICATION_CREDENTIALS="${GOOGLE_APPLICATION_CREDENTIALS:-$HOME/.config/frontaliere/sa-frontaliere-ticino.json}"
+default_paths=(runner scripts/ci scripts/lib generator engine host)
+
+die() { printf 'corpus-clone: %s\n' "$1" >&2; exit "${2:-1}"; }
+usage() { sed -n '4,6p' "${BASH_SOURCE[0]}" | sed 's/^# *//' >&2; exit 64; }
+
+# Un solo processo alla volta tocca il mirror: gli altri aspettano fino a 10 minuti.
+if [ -z "${CORPUS_CLONE_LOCKED:-}" ]; then
+  mkdir -p "$mirror"
+  chmod 700 "$mirror"
+  CORPUS_CLONE_LOCKED=1 exec /usr/bin/lockf -k -t 600 "$mirror/.lock" "$root/bin/corpus-clone" "$@"
+fi
+
+full=0; sync_only=0
+case "${1:-}" in
+  --full) full=1; shift ;;
+  --sync) sync_only=1; shift ;;
+  -*|'') usage ;;
+esac
+[ "$sync_only" -eq 1 ] || { [ $# -ge 1 ] || usage; }
+
+[ -d "$mirror/origin.git" ] || die "manca $mirror/origin.git: copiaci con 'cp -cR' un origin.git preso con gcs-git (runbook, «Corpus»)"
+tool="$(mktemp -d)"
+trap 'rm -rf "$tool"' EXIT
+git --git-dir="$mirror/origin.git" show main:runner/lib/gcs-git.mjs > "$tool/gcs-git.mjs"
+ln -s "$modules" "$tool/node_modules"
+node "$tool/gcs-git.mjs" sync "$mirror/origin.git" >&2 || die "sync del mirror fallito"
+[ "$sync_only" -eq 0 ] || exit 0
+
+target="$1"; shift
+[ ! -e "$target/origin.git" ] && [ ! -e "$target/repo" ] || die "$target contiene già una copia: aggiornala con gcs-git sync" 73
+mkdir -p "$target"
+target="$(cd "$target" && pwd)"
+cp -cR "$mirror/origin.git" "$target/origin.git"
+git clone --quiet --no-checkout "$target/origin.git" "$target/repo"
+if [ "$full" -eq 0 ]; then
+  git -C "$target/repo" sparse-checkout set "${default_paths[@]}" "$@"
+fi
+git -C "$target/repo" checkout --quiet main
+printf '%s\n' "$target/repo"
