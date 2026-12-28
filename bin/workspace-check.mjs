@@ -59,6 +59,7 @@ export const SUITE = [
     name: 'Corpus account recreation kit',
     files: ['tests/corpus-account-backup.test.mjs', 'tests/corpus-account-bootstrap.test.mjs'],
   },
+  { name: 'Corpus clone locking', files: ['tests/corpus-clone-lock.test.mjs'] },
   { name: 'Residential fetch launcher', files: ['tests/residential-fetch.test.mjs'] },
   { name: 'Orphan reaper and disk sentinel', files: ['tests/disk-r2-reaper-sentinel.test.mjs'] },
   {
