@@ -24,7 +24,11 @@ usage() { sed -n '4,6p' "${BASH_SOURCE[0]}" | sed 's/^# *//' >&2; exit 64; }
 if [ -z "${CORPUS_CLONE_LOCKED:-}" ]; then
   mkdir -p "$mirror"
   chmod 700 "$mirror"
-  CORPUS_CLONE_LOCKED=1 exec /usr/bin/lockf -k -t 600 "$mirror/.lock" "$root/bin/corpus-clone" "$@"
+  if [ -x /usr/bin/lockf ]; then
+    CORPUS_CLONE_LOCKED=1 exec /usr/bin/lockf -k -t 600 "$mirror/.lock" "$root/bin/corpus-clone" "$@"
+  fi
+  command -v python3 >/dev/null || die "serve python3 quando /usr/bin/lockf non è disponibile" 69
+  CORPUS_CLONE_LOCKED=1 exec python3 "$root/bin/corpus-clone-lock.py" 600 "$mirror/.lock" "$root/bin/corpus-clone" "$@"
 fi
 
 full=0; sync_only=0
