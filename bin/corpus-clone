@@ -42,9 +42,25 @@ esac
 [ -d "$mirror/origin.git" ] || die "manca $mirror/origin.git: copiaci con 'cp -cR' un origin.git preso con gcs-git (runbook, «Corpus»)"
 tool="$(mktemp -d)"
 trap 'rm -rf "$tool"' EXIT
+# Node resolves symlinks in import.meta.url; gcs-git compares it with argv[1].
+tool="$(cd "$tool" && pwd -P)"
 git --git-dir="$mirror/origin.git" show main:runner/lib/gcs-git.mjs > "$tool/gcs-git.mjs"
 ln -s "$modules" "$tool/node_modules"
-node "$tool/gcs-git.mjs" sync "$mirror/origin.git" >&2 || die "sync del mirror fallito"
+sync_result="$(node "$tool/gcs-git.mjs" sync "$mirror/origin.git")" || die "sync del mirror fallito"
+mirror_sha="$(git --git-dir="$mirror/origin.git" rev-parse --verify refs/heads/main)" || die "main del mirror illeggibile"
+# Even a sync with no changes returns JSON, with advanced=false and fetched=0.
+if ! node -e '
+  let result;
+  try { result = JSON.parse(process.argv[1]); } catch { process.exit(1); }
+  const valid = typeof result?.repo === "string" && result.repo.length > 0
+    && result.sha === process.argv[2] && Number.isSafeInteger(result.fetched)
+    && (result.advanced === false && result.fetched === 0
+      || result.advanced === true && result.fetched > 0 && /^[a-f0-9]{40}$/.test(result.from ?? ""));
+  if (!valid) process.exit(1);
+' "$sync_result" "$mirror_sha"; then
+  die "sync del mirror senza un risultato valido per main"
+fi
+printf '%s\n' "$sync_result" >&2
 [ "$sync_only" -eq 0 ] || exit 0
 
 target="$1"; shift
