@@ -775,6 +775,34 @@ test('i blob lato HEAD delle modifiche in stage restano: status rileva i rinomin
   assert.deepEqual(statusBytes(fixture.repo), before, 'status identico e senza lazy fetch');
 });
 
+test('i blob aggiunti in stage ma esclusi dallo sparse restano: status li confronta senza lazy fetch', { skip: INTEGRATION_SKIP }, (t) => {
+  // Dal 19/11 al 30/12 ogni giro sul Mac agenti è stato annullato: status
+  // cercava il blob e022aee6 di un file aggiunto in stage e poi skip-worktree,
+  // quindi saltato sia dall'indice sia dal lato HEAD.
+  const root = tempRoot(t, 'git-partial-compact-staged-added-');
+  const fixture = createFixture(root);
+  const added = join('archive', 'history-renamed.json');
+  const content = readFileSync(join(fixture.repo, 'archive', 'history.json'), 'utf8');
+  git(fixture.repo, ['rm', '-q', '--cached', 'archive/history.json']);
+  rmSync(join(fixture.repo, 'archive', 'history.json'));
+  writeFileSync(join(fixture.repo, added), content.replace('current', 'currentX'));
+  git(fixture.repo, ['add', added]);
+  const addedBlob = git(fixture.repo, ['rev-parse', `:${added}`]);
+  git(fixture.repo, ['update-index', '--skip-worktree', added]);
+  rmSync(join(fixture.repo, added));
+  // Il blob deve stare in un pack: un oggetto sciolto sopravvive comunque.
+  git(fixture.repo, ['repack', '-q', '-d']);
+  const loose = join(fixture.repo, '.git', 'objects', addedBlob.slice(0, 2), addedBlob.slice(2));
+  assert.equal(existsSync(loose), false, 'il blob aggiunto è in un pack, non sciolto');
+  const before = statusBytes(fixture.repo);
+
+  const result = runTool(['--repo', fixture.repo, '--apply', '--json'], root, {}, { allowFailure: true });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).result, 'success');
+  assert.equal(existsObject(fixture.repo, addedBlob), true, 'blob aggiunto in stage conservato');
+  assert.deepEqual(statusBytes(fixture.repo), before, 'status identico e senza lazy fetch');
+});
+
 test('blob remoto mancante viene recuperato in lazy fetch economico', { skip: INTEGRATION_SKIP }, (t) => {
   const root = tempRoot(t, 'git-partial-compact-lazy-');
   const fixture = createFixture(root);
